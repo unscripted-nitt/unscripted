@@ -1,0 +1,140 @@
+# Unscripted Android app
+
+This folder is the Android app for the Unscripted website. The app opens
+https://unscripted-website.vercel.app full-screen, so it uses the same
+Firebase database, accounts and data as the website. When you deploy a website
+change, app users get it the next time they open the app. You don't need to
+rebuild the app for website changes.
+
+GitHub builds the app for you for free. You never need Android Studio.
+
+---
+
+## One-time setup (about 10 minutes)
+
+### 1. Add the files to your GitHub repository
+
+Your repository needs two things from this package:
+
+```
+android-app/                             <- this folder
+.github/workflows/build-android-app.yml  <- tells GitHub how to build the app
+```
+
+**If you use git on your computer:** copy both into the root of your website
+repository (next to `index.html`), then:
+
+```
+git add android-app .github
+git commit -m "Add Android app"
+git push
+```
+
+**If you'd rather use the GitHub website:**
+1. Open your repository → **Add file → Upload files** → drag in the whole
+   `android-app` folder → **Commit changes**.
+2. Then **Add file → Create new file**. For the name, type
+   `.github/workflows/build-android-app.yml` (the slashes create the
+   folders). Paste in the contents of that file from this package, then
+   click **Commit changes**.
+   (This route avoids a common problem: Mac and Windows hide folders that
+   start with a dot, so `.github` often gets left out of a drag-and-drop.)
+
+This doesn't change the website. Vercel may redeploy, but the site stays the
+same.
+
+### 2. Add the signing key to GitHub
+
+The app is signed with a private key. Every future version must be signed
+with the same key, otherwise it won't install over the old one. The key was
+sent to you separately: `unscripted-release.jks` and `SIGNING-KEY-SECRETS.txt`.
+
+1. In your repository go to **Settings → Secrets and variables → Actions**.
+2. Click **New repository secret** and add each of the 4 secrets listed in
+   `SIGNING-KEY-SECRETS.txt`. Copy the names and values exactly.
+3. Store both key files somewhere private and safe, such as a private Drive
+   folder. **Never upload them into the repository's code.**
+
+### 3. Build the app
+
+1. Go to the **Actions** tab of your repository.
+   (If GitHub asks you to enable workflows, click the button to allow them.)
+2. Click **Build Android app** on the left → **Run workflow** → **Run workflow**.
+3. Wait about 5 minutes for the green tick.
+
+GitHub also rebuilds automatically whenever anything in `android-app/`
+changes.
+
+### 4. Download the APK
+
+Go to the repository's main page → **Releases** (right-hand side) → newest
+release → download **Unscripted.apk**.
+
+If your repository is private, only people with access to it can open that
+page. Download the APK yourself, then share the file on WhatsApp, Telegram or
+Google Drive.
+
+---
+
+## Installing on a phone (what to tell members)
+
+1. Download **Unscripted.apk** and tap it. If it's on WhatsApp, open it from
+   the chat or from the Downloads folder.
+2. Android asks you to allow installing apps from that source (for example
+   "Allow from WhatsApp" or "Allow from Chrome"). Turn it on and go back.
+3. Tap **Install**. If Play Protect warns that the app is unknown, tap
+   **More details → Install anyway**. This shows for any app that isn't from
+   the Play Store.
+4. Open **Unscripted** from the home screen and log in as usual.
+
+The app needs Android 7.0 or newer.
+
+**iPhone users:** Apple doesn't allow installing apps from a file. Open
+https://unscripted-website.vercel.app in **Safari**, tap **Share → Add to Home
+Screen**. It then opens from its own icon, like an app.
+
+---
+
+## What works in the app
+
+- Everything on the website: login (it stays logged in), dashboards, voting,
+  feedback, live chat and admin tools
+- Uploading photos and Excel/CSV files from the phone
+- **Export CSV** in the admin dashboard saves to the phone's Downloads folder
+- YouTube, Instagram, WhatsApp, LinkedIn and Google Drive links open in their
+  own apps
+- Full-screen YouTube videos
+- The back button goes to the previous page and closes the app on the first
+  page
+- An offline screen with a "Try again" button when there's no internet
+
+## Updating
+
+- **Website changes:** nothing to do. The app always shows the live site.
+- **App changes** (icon, name, behaviour): edit the files in `android-app/`
+  and push. GitHub builds a new APK. Share it, and people install it over the
+  old one; their login stays.
+
+## Common changes
+
+| To change | Edit |
+|---|---|
+| App name under the icon | `app/src/main/res/values/strings.xml` |
+| Website address the app opens | `HOME_URL`, `SITE_ORIGIN` and `APP_HOSTS` at the top of `app/src/main/java/com/unscriptednitt/app/MainActivity.java` |
+| Icon | the `ic_launcher*.png` images in `app/src/main/res/mipmap-*` |
+| Colours | `app/src/main/res/values/colors.xml` |
+
+## If something goes wrong
+
+- **Build fails at "Build APK":** open the failed run in the Actions tab; the
+  red step shows the error. A wrong secret name or a value with a missing
+  piece is the most common cause. Re-add the secret and run again.
+- **"App not installed" when updating:** the new APK was signed with a
+  different key. Check that the 4 secrets are set. A build without them shows
+  a yellow warning on the run. Uninstalling the old app first also fixes it.
+- **Google's 2027 change:** Google plans to require developers who share apps
+  outside the Play Store to register with a free "limited distribution"
+  account. That account allows up to 20 phones; registering for more costs a
+  one-time $25. This doesn't affect India yet. When it does, register in the
+  Android Developer Console with this app's package name
+  `com.unscriptednitt.app` and the signing key above.

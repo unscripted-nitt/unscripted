@@ -1,0 +1,66 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The GitHub workflow passes these in. Building on your own computer without
+// them still works; the APK is then signed with your local debug key.
+def keystorePath  = System.getenv('UNSCRIPTED_KEYSTORE_PATH')
+def keystorePass  = System.getenv('UNSCRIPTED_KEYSTORE_PASSWORD')
+def keyAliasName  = System.getenv('UNSCRIPTED_KEY_ALIAS')
+def keyPass       = System.getenv('UNSCRIPTED_KEY_PASSWORD')
+def hasReleaseKey = keystorePath && file(keystorePath).exists()
+
+// Every GitHub build gets a higher version number, so a new APK installs
+// over the old one instead of failing.
+def buildNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as Integer
+
+android {
+    namespace 'com.unscriptednitt.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.unscriptednitt.app'
+        minSdk 24
+        targetSdk 35
+        versionCode buildNumber
+        versionName "1.0.${buildNumber}"
+    }
+
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                storeFile file(keystorePath)
+                storePassword keystorePass
+                keyAlias keyAliasName
+                keyPassword keyPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
