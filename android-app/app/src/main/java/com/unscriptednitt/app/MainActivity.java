@@ -306,7 +306,7 @@ public class MainActivity extends AppCompatActivity {
         configureWebView();
         registerBackButton();
 
-        String section = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_SECTION);
+        String section = sectionFrom(getIntent());
         if (section != null && !section.isEmpty()) {
             webView.loadUrl(dashboardUrl(section));
         } else if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
@@ -321,8 +321,22 @@ public class MainActivity extends AppCompatActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        String section = intent.getStringExtra(EXTRA_SECTION);
+        String section = sectionFrom(intent);
         if (section != null && !section.isEmpty() && webView != null) webView.loadUrl(dashboardUrl(section));
+    }
+
+    /**
+     * Section to open from a tapped notification. "silence" (the meet
+     * reminder) also puts the phone on vibrate, then opens the home screen.
+     */
+    private String sectionFrom(Intent intent) {
+        String section = intent == null ? null : intent.getStringExtra(EXTRA_SECTION);
+        if ("silence".equals(section)) {
+            intent.removeExtra(EXTRA_SECTION);
+            NotificationActionReceiver.silence(this);
+            return "progress";
+        }
+        return section;
     }
 
     /** The member dashboard, opened at a section ("chat", "voting" ...). Admins and guests are redirected by the site as usual. */
@@ -1177,6 +1191,9 @@ public class MainActivity extends AppCompatActivity {
                     MeetWidget.updateAll(this);
                 }
                 return true;
+            case "reliability":
+                openReliabilitySettings();
+                return true;
             case "appInfo":
                 JSONObject info = new JSONObject();
                 try {
@@ -1185,6 +1202,8 @@ public class MainActivity extends AppCompatActivity {
                     info.put("net", networkType());
                     info.put("push", !FirebaseApp.getApps(this).isEmpty());
                     info.put("notifications", Notifier.canNotify(this));
+                    info.put("brand", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT));
+                    info.put("batteryOk", ignoresBatteryOptimizations());
                 } catch (Exception ignored) { /* never */ }
                 reply.postMessage(info.toString());
                 return true;
@@ -1221,6 +1240,51 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             replyTo(reply, id, "token", "");
         }
+    }
+
+    private boolean ignoresBatteryOptimizations() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Helps notifications arrive when the app is closed: first asks Android
+     * to stop battery-saving the app, then (on phones that also block apps
+     * from starting in the background) opens the maker's "autostart" screen.
+     */
+    @SuppressLint("BatteryLife")
+    private void openReliabilitySettings() {
+        if (!ignoresBatteryOptimizations()) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName())));
+                return;
+            } catch (Exception ignored) { /* fall through */ }
+        }
+        String[][] autostart = {
+                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                {"com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"},
+                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                {"com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"},
+                {"com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity"},
+        };
+        for (String[] a : autostart) {
+            try {
+                Intent i = new Intent().setComponent(new android.content.ComponentName(a[0], a[1]));
+                if (getPackageManager().resolveActivity(i, 0) != null) { startActivity(i); return; }
+            } catch (Exception ignored) { /* try the next one */ }
+        }
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        } catch (Exception ignored) { /* no settings app */ }
     }
 
     private void applyCacheMode() {

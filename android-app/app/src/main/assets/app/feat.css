@@ -242,3 +242,4 @@ html.ux-saver #dashGallery > *, html.ux-saver .gallery-admin-grid > * { backgrou
 
 /* Progress home: app actions sit right under the hero card. */
 #section-progress > .ux-actions { order: -3; }
+.ux-new small b { display: inline; font-size: inherit; color: var(--text); }

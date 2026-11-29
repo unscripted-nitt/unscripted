@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit;
  *      every 2 weeks → mentor check-in
  *      1st of month  → month in review
  *  - keeps the home-screen widget current.
- * Every reminder goes through Notifier, which allows one notification a day.
+ * (Reminders themselves are now sent by the server.)
  */
 public class ReminderWorker extends Worker {
 
@@ -71,7 +71,8 @@ public class ReminderWorker extends Worker {
                     // Offline: use what we have.
                 }
             }
-            if (Session.signedIn(c)) remind(c);
+            // Reminders are sent by the server now (functions: appReminders), so
+            // they arrive even when the phone has stopped the app.
             MeetWidget.updateAll(c);
         } catch (Exception ignored) {
             // Never crash the app over a reminder.

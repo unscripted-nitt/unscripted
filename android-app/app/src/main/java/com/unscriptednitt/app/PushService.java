@@ -9,8 +9,8 @@ import java.util.Map;
 
 /**
  * Receives push messages sent by the Cloud Functions (functions/app-notifications.js).
- * They are data-only, so the app decides what to show and keeps to the
- * one-notification-a-day rule (chat excepted).
+ * When the app is closed Android shows them by itself. This only runs while
+ * the app is open.
  */
 public class PushService extends FirebaseMessagingService {
 
@@ -28,7 +28,7 @@ public class PushService extends FirebaseMessagingService {
         String title = valueOr(d.get("title"), "Unscripted");
         String body = valueOr(d.get("body"), "");
         String section = valueOr(d.get("section"), "");
-        Notifier.show(this, kind, title, body, section, null);
+        Notifier.show(this, kind, title, body, section, null, true);
         if ("roster".equals(kind)) ReminderWorker.refreshSoon(this);
     }
 

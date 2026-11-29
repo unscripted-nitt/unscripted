@@ -69,7 +69,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
     }
 
     /** Vibrate-only mode; if Android doesn't allow that, open sound settings. */
-    private static void silence(Context c) {
+    static void silence(Context c) {
         try {
             AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
             am.setRingerMode(AudioManager.RINGER_MODE_VIBRATE);

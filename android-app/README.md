@@ -114,9 +114,7 @@ These live only in the app (`assets/app/feat.js`, `tools.js`, `feat.css` and the
 Java classes). The website is unchanged.
 
 - **Notifications**: announcements, personal messages, chat @mentions (with a
-  quick reply), roster changes, "voting is open", kudos and new feedback. At most
-  one club notification a day; chat messages don't count towards that. On meet
-  days the meet reminder gets that slot.
+  quick reply), roster changes, "voting is open", kudos and new feedback. No daily limit.
 - **Reminders**: your role the evening before (or "don't break your streak"),
   and "Meet starting soon — silence your phone?" before the meet. Admins set
   meet times in More → Meet times (default 5:30 PM).

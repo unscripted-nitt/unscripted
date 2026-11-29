@@ -20,8 +20,7 @@ import androidx.core.content.ContextCompat;
 import org.json.JSONObject;
 
 /**
- * Shows the app's notifications and enforces the house rule:
- * at most ONE notification a day, apart from chat messages.
+ * Shows the app's notifications (no daily limit).
  *
  * On a meet day the day's slot is kept for the meet reminder, and on the day
  * before a meet it is kept for the "tomorrow" reminder, so club news can't
@@ -50,7 +49,7 @@ final class Notifier {
         NotificationChannel chat = new NotificationChannel(CH_CHAT, "Live chat", NotificationManager.IMPORTANCE_HIGH);
         chat.setDescription("When someone @mentions you in Live Chat");
         NotificationChannel club = new NotificationChannel(CH_CLUB, "Club updates", NotificationManager.IMPORTANCE_DEFAULT);
-        club.setDescription("Announcements, roster, voting, kudos and feedback (at most one a day)");
+        club.setDescription("Announcements, roster, voting, kudos and feedback");
         NotificationChannel remind = new NotificationChannel(CH_REMIND, "Meet reminders", NotificationManager.IMPORTANCE_HIGH);
         remind.setDescription("Your role the evening before, and a nudge before the meet starts");
         nm.createNotificationChannel(chat);
@@ -65,6 +64,7 @@ final class Notifier {
 
     /** True if a notification of this kind may be shown now (does not use up the slot). */
     static boolean allowed(Context c, String kind) {
+        if (true) return true; // no daily limit
         if (KIND_CHAT.equals(kind)) return true;
         SharedPreferences p = Store.prefs(c);
         String today = Store.today();
@@ -87,10 +87,20 @@ final class Notifier {
 
     /** Shows a notification if the daily rule allows it. Returns true if shown. */
     static boolean show(Context c, String kind, String title, String body, String section, Extra extra) {
-        if (!canNotify(c) || !allowed(c, kind)) return false;
+        return show(c, kind, title, body, section, extra, false);
+    }
+
+    /** serverChecked: the server already applied the daily rule (push messages). */
+    static boolean show(Context c, String kind, String title, String body, String section, Extra extra, boolean serverChecked) {
+        if (!canNotify(c) || (!serverChecked && !allowed(c, kind))) return false;
         ensureChannels(c);
         boolean chat = KIND_CHAT.equals(kind);
         String channel = chat ? CH_CHAT : (KIND_MEET.equals(kind) || KIND_EVE.equals(kind)) ? CH_REMIND : CH_CLUB;
+        if (KIND_MEET.equals(kind) && "silence".equals(section) && extra == null) {
+            extra = new Extra();
+            extra.silenceAction = true;
+            section = "progress";
+        }
         int id = chat ? ID_CHAT + (int) (System.currentTimeMillis() % 500) : ID_DAILY;
 
         NotificationCompat.Builder b = new NotificationCompat.Builder(c, channel)

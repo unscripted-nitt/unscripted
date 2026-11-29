@@ -562,23 +562,62 @@
       <div class="ux-set"><span><b>Data saver</b><small>Pause photos on mobile data</small></span>
         <select data-saver><option value="auto">On mobile data</option><option value="on">Always</option><option value="off">Off</option></select></div>
       <button class="ux-btn ux-btn-ghost" type="button" data-notif>Notification settings</button>
-      <p class="ux-note">At most one club notification a day. Chat @mentions always come through. Meet reminders take priority on meet days.</p>`, { title: 'App settings' });
+      <button class="ux-btn ux-btn-ghost" type="button" data-rel>Get notifications when the app is closed</button>
+      <p class="ux-note">Turn notification types on or off in Android settings → Apps → Unscripted → Notifications.</p>`, { title: 'App settings' });
     $('[data-saver]', s.body).value = settings.saver;
     s.body.addEventListener('change', (e) => {
       const t = e.target;
       if (t.dataset.set) { settings[t.dataset.set] = t.checked; saveSettings(); if (t.checked) haptic('click'); }
       if (t.hasAttribute('data-saver')) { settings.saver = t.value; saveSettings(); applyDataSaver(); }
     });
+    $('[data-rel]', s.body).addEventListener('click', () => { s.close(); setTimeout(() => reliabilitySheet(true), 260); });
     $('[data-notif]', s.body).addEventListener('click', async () => {
       const ok = await registerPush(true);
       toast(ok ? 'Notifications are on ✅' : 'Notifications are off. Turn them on for Unscripted in Android settings.');
+      if (ok) setTimeout(() => reliabilitySheet(false), 1200);
     });
+  }
+
+  /* ───────────────────────── notifications when the app is closed ───────────────────────── */
+  // Many phones (Xiaomi, Redmi, POCO, Oppo, Realme, Vivo, OnePlus, Samsung…)
+  // stop apps in the background, which blocks notifications until the app
+  // is opened. This walks the member through allowing it, once.
+
+  const BRAND_STEPS = {
+    xiaomi: 'Turn on <b>Autostart</b> for Unscripted, then in <b>Battery saver</b> choose <b>No restrictions</b>.',
+    redmi: 'Turn on <b>Autostart</b> for Unscripted, then in <b>Battery saver</b> choose <b>No restrictions</b>.',
+    poco: 'Turn on <b>Autostart</b> for Unscripted, then in <b>Battery saver</b> choose <b>No restrictions</b>.',
+    oppo: 'Allow <b>Auto launch</b> (or <b>Allow background activity</b>) for Unscripted.',
+    realme: 'Allow <b>Auto launch</b> (or <b>Allow background activity</b>) for Unscripted.',
+    oneplus: 'In Battery, set Unscripted to <b>Unrestricted</b> / <b>Don\'t optimise</b>, and allow <b>Auto launch</b>.',
+    vivo: 'Allow <b>Background activity</b> / <b>Autostart</b> for Unscripted.',
+    iqoo: 'Allow <b>Background activity</b> / <b>Autostart</b> for Unscripted.',
+    samsung: 'In Battery, set Unscripted to <b>Unrestricted</b>, and make sure it isn\'t in <b>Sleeping</b> or <b>Deep sleeping apps</b>.',
+    huawei: 'In <b>App launch</b>, set Unscripted to <b>Manage manually</b> and turn everything on.',
+    honor: 'In <b>App launch</b>, set Unscripted to <b>Manage manually</b> and turn everything on.',
+  };
+  async function reliabilitySheet(force) {
+    const info = await call('appInfo', {}, 3000);
+    if (!info || !info.notifications) return;
+    const key = 'ux-reliability-shown';
+    if (!force && (info.batteryOk || localStorage.getItem(key))) return;
+    try { localStorage.setItem(key, '1'); } catch (_) { /* ignore */ }
+    const steps = BRAND_STEPS[info.brand] || 'Set Unscripted\'s battery use to <b>Unrestricted</b> / <b>Don\'t optimise</b>.';
+    const s = sheet(`
+      <div class="ux-new-head"><h2>Don't miss notifications</h2></div>
+      <p class="ux-note">Your phone may stop Unscripted in the background, so notifications only show when you open the app. Two quick switches fix it:</p>
+      <div class="ux-new"><i>🔋</i><div><b>Allow background use</b><small>Tap <b>Open settings</b> and choose <b>Allow</b>. Then tap it again for the next step.</small></div></div>
+      <div class="ux-new"><i>🚀</i><div><b>Your phone's own setting</b><small>${steps}</small></div></div>
+      <button class="ux-btn" type="button" data-fix>Open settings</button>
+      <button class="ux-btn ux-btn-ghost" type="button" data-later>Later</button>`, {});
+    $('[data-fix]', s.body).addEventListener('click', (e) => { send('reliability'); e.currentTarget.textContent = 'Next: open phone setting'; });
+    $('[data-later]', s.body).addEventListener('click', () => s.close());
   }
 
   /* ───────────────────────── what's new ───────────────────────── */
 
   const WHATS_NEW = [
-    ['🔔', 'Notifications', 'Announcements, roster, voting and @mentions, at most one a day (chat aside).'],
+    ['🔔', 'Notifications', 'Now arrive even when the app is closed.'],
     ['⏰', 'Meet reminders', 'Your role the evening before, and a "silence your phone?" nudge before it starts.'],
     ['📱', 'Home-screen widget', 'Next meet, your role, rank and streak at a glance.'],
     ['📷', 'QR attendance', 'Scan the admin\'s QR at the meet to mark yourself present.'],
@@ -598,7 +637,11 @@
       <button class="ux-btn" type="button" data-go>${info.notifications ? 'Got it' : 'Turn on notifications'}</button>`, {});
     $('[data-go]', s.body).addEventListener('click', async () => {
       s.close();
-      if (!info.notifications) { const ok = await registerPush(true); toast(ok ? 'Notifications are on ✅' : 'You can turn notifications on later in App settings.'); }
+      if (!info.notifications) {
+        const ok = await registerPush(true);
+        toast(ok ? 'Notifications are on ✅' : 'You can turn notifications on later in App settings.');
+        if (ok) setTimeout(() => reliabilitySheet(false), 1200);
+      } else setTimeout(() => reliabilitySheet(false), 600);
     });
   }
 
@@ -647,7 +690,10 @@
     await loadClub(false);
     pushSession();
     if (KIND !== 'guest') registerPush(false);
-    setTimeout(() => whatsNew(info), 1500);
+    setTimeout(async () => {
+      await whatsNew(info);
+      if (KIND !== 'guest' && localStorage.getItem('ux-seen-version') && !$('.ux-fsheet')) reliabilitySheet(false);
+    }, 1500);
     setInterval(() => { if (!document.hidden) loadClub(false); }, 5 * 60000);
 
     // Opened from a notification: go to that part of the dashboard.
