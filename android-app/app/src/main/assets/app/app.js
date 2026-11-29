@@ -1085,15 +1085,14 @@ async function boot() {
   // Logged in: opening the app (or landing on the sign-in page) goes straight
   // to the dashboard, like the website's login page does.
   if (session && (isLaunch || route.view === 'signin')) {
-    if (!navigator.onLine && isLaunch) {
-      state.waitingForNetwork = true;
-    } else if (redirectAllowed()) {
+    // Offline too: the app keeps a copy of the dashboard and its last data.
+    if (redirectAllowed()) {
       openDashboard(session);
       return;
     }
   }
   // Nobody is signed in, so there's nothing worth going "back" to.
-  if (!session) post({ type: 'resetHistory' });
+  if (!session) { post({ type: 'resetHistory' }); post({ type: 'signedOut' }); }
   startApp(route);
 }
 

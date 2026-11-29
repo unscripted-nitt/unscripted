@@ -11,6 +11,12 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.view.WindowManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -56,7 +62,14 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.ServiceWorkerClientCompat;
 import androidx.webkit.ServiceWorkerControllerCompat;
+import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebViewCompat;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.messaging.FirebaseMessaging;
+import com.google.zxing.BarcodeFormat;
+import com.journeyapps.barcodescanner.BarcodeEncoder;
+import com.journeyapps.barcodescanner.ScanContract;
+import com.journeyapps.barcodescanner.ScanOptions;
 import androidx.webkit.WebViewFeature;
 
 import org.json.JSONObject;
@@ -253,6 +266,15 @@ public class MainActivity extends AppCompatActivity {
     private boolean shellSignalSeen = false;
     private boolean updateChecksStarted = false;
     private int pendingUpdateBuild = -1;
+
+    /** Opens a dashboard section when the app is started from a notification. */
+    static final String EXTRA_SECTION = "section";
+    private ActivityResultLauncher<String> notifPermissionLauncher;
+    private ActivityResultLauncher<ScanOptions> scanLauncher;
+    private JavaScriptReplyProxy pendingScanReply;
+    private int pendingScanId;
+    private JavaScriptReplyProxy pendingPushReply;
+    private int pendingPushId;
     private PendingDownload pendingDownload;
 
     private View fullscreenView;
@@ -284,10 +306,28 @@ public class MainActivity extends AppCompatActivity {
         configureWebView();
         registerBackButton();
 
-        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+        String section = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_SECTION);
+        if (section != null && !section.isEmpty()) {
+            webView.loadUrl(dashboardUrl(section));
+        } else if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(HOME_URL);
         }
         main.postDelayed(this::startUpdateChecks, 5000);
+        Notifier.ensureChannels(this);
+        ReminderWorker.schedule(this);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String section = intent.getStringExtra(EXTRA_SECTION);
+        if (section != null && !section.isEmpty() && webView != null) webView.loadUrl(dashboardUrl(section));
+    }
+
+    /** The member dashboard, opened at a section ("chat", "voting" ...). Admins and guests are redirected by the site as usual. */
+    private static String dashboardUrl(String section) {
+        return SITE_ORIGIN + "/pages/dashboard.html?ux=" + Uri.encode(section);
     }
 
     // ---------------------------------------------------------------- layout
@@ -327,7 +367,11 @@ public class MainActivity extends AppCompatActivity {
         s.setSupportMultipleWindows(true);   // so target="_blank" links reach onCreateWindow
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(true);
+        // Lets the app's short celebration sounds play (Web Audio).
+        s.setMediaPlaybackRequiresUserGesture(false);
+        // Offline: use the saved copy of pages (the dashboard opens from it).
+        applyCacheMode();
+        watchNetwork();
         s.setUserAgentString(s.getUserAgentString() + " UnscriptedApp/" + BuildConfig.VERSION_NAME);
 
         CookieManager cookies = CookieManager.getInstance();
@@ -341,7 +385,7 @@ public class MainActivity extends AppCompatActivity {
             bridgeSupported = true;
             WebViewCompat.addWebMessageListener(webView, "UnscriptedApp", origins,
                     (view, message, sourceOrigin, isMainFrame, reply) -> {
-                        if (isMainFrame && message.getData() != null) onPageMessage(message.getData());
+                        if (isMainFrame && message.getData() != null) onPageMessage(message.getData(), reply);
                     });
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -736,6 +780,19 @@ public class MainActivity extends AppCompatActivity {
                     fileCallback = null;
                 });
 
+        notifPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(), granted -> sendPushToken());
+
+        scanLauncher = registerForActivityResult(new ScanContract(), result -> {
+            JSONObject r = new JSONObject();
+            try {
+                r.put("replyTo", pendingScanId);
+                r.put("text", result.getContents() == null ? JSONObject.NULL : result.getContents());
+            } catch (Exception ignored) { /* never */ }
+            if (pendingScanReply != null) pendingScanReply.postMessage(r.toString());
+            pendingScanReply = null;
+        });
+
         installPermissionLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(), result -> {
                     int build = pendingUpdateBuild;
@@ -755,10 +812,11 @@ public class MainActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------ downloads
 
-    private void onPageMessage(String json) {
+    private void onPageMessage(String json, JavaScriptReplyProxy reply) {
         try {
             JSONObject msg = new JSONObject(json);
             String type = msg.optString("type");
+            if (handleAppFeature(type, msg, reply)) return;
             if (type.equals("ready")) {
                 pageReady = true;
                 shellSignalSeen = true;
@@ -895,6 +953,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         io.shutdown();
+        if (netCallback != null) {
+            try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCallback); } catch (Exception ignored) { }
+        }
         if (webView != null) {
             root.removeView(webView);
             webView.destroy();
@@ -1044,6 +1105,210 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             toast("Couldn't open the installer. Download the new APK from GitHub instead.");
         }
+    }
+
+    // ------------------------------------------------------- app features
+    // Messages from the app's dashboard layer (assets/app/feat.js).
+
+    private boolean handleAppFeature(String type, JSONObject msg, JavaScriptReplyProxy reply) {
+        int id = msg.optInt("id", 0);
+        switch (type) {
+            case "haptic":
+                haptic(msg.optString("kind", "click"));
+                return true;
+            case "keepAwake":
+                if (msg.optBoolean("on")) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                return true;
+            case "shareImage":
+                shareImage(msg.optString("data"), msg.optString("text"));
+                return true;
+            case "makeQr":
+                io.execute(() -> {
+                    String dataUrl = "";
+                    try {
+                        int size = Math.max(200, Math.min(1200, msg.optInt("size", 720)));
+                        Bitmap bmp = new BarcodeEncoder().encodeBitmap(msg.optString("text"), BarcodeFormat.QR_CODE, size, size);
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+                        dataUrl = "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                    } catch (Exception ignored) { /* reply with empty image */ }
+                    final String result = dataUrl;
+                    main.post(() -> replyTo(reply, id, "dataUrl", result));
+                });
+                return true;
+            case "scanQr":
+                pendingScanReply = reply;
+                pendingScanId = id;
+                scanLauncher.launch(new ScanOptions()
+                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setPrompt("Point at the attendance QR on the admin's phone")
+                        .setBeepEnabled(false)
+                        .setOrientationLocked(false));
+                return true;
+            case "push":
+                pendingPushReply = reply;
+                pendingPushId = id;
+                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED && msg.optBoolean("ask", false)) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+                } else {
+                    sendPushToken();
+                }
+                return true;
+            case "session":
+                Session.save(this, msg.optString("uid"), msg.optString("name"), msg.optString("photo"), msg.optString("refreshToken"));
+                return true;
+            case "signedOut":
+                Session.clear(this);
+                Store.prefs(this).edit().remove("snapshot").apply();
+                MeetWidget.updateAll(this);
+                return true;
+            case "snapshot":
+                JSONObject snap = msg.optJSONObject("data");
+                if (snap != null) {
+                    // Keep the background-refreshed meet if the page didn't send one.
+                    JSONObject old = Store.snapshot(this);
+                    try {
+                        if (!snap.has("nextMeet") && old.has("nextMeet")) snap.put("nextMeet", old.get("nextMeet"));
+                        if (!snap.has("defaultTime") && old.has("defaultTime")) snap.put("defaultTime", old.get("defaultTime"));
+                    } catch (Exception ignored) { /* keep page data */ }
+                    Store.saveSnapshot(this, snap);
+                    MeetWidget.updateAll(this);
+                }
+                return true;
+            case "appInfo":
+                JSONObject info = new JSONObject();
+                try {
+                    info.put("replyTo", id);
+                    info.put("version", BuildConfig.VERSION_NAME);
+                    info.put("net", networkType());
+                    info.put("push", !FirebaseApp.getApps(this).isEmpty());
+                    info.put("notifications", Notifier.canNotify(this));
+                } catch (Exception ignored) { /* never */ }
+                reply.postMessage(info.toString());
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void replyTo(JavaScriptReplyProxy reply, int id, String key, String value) {
+        try {
+            JSONObject r = new JSONObject();
+            r.put("replyTo", id);
+            r.put(key, value);
+            reply.postMessage(r.toString());
+        } catch (Exception ignored) { /* page went away */ }
+    }
+
+    /** Push token for this phone (empty if push isn't set up or notifications are off). */
+    private void sendPushToken() {
+        final JavaScriptReplyProxy reply = pendingPushReply;
+        final int id = pendingPushId;
+        pendingPushReply = null;
+        if (reply == null) return;
+        if (FirebaseApp.getApps(this).isEmpty() || !Notifier.canNotify(this)) {
+            replyTo(reply, id, "token", "");
+            return;
+        }
+        try {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                String token = task.isSuccessful() && task.getResult() != null ? task.getResult() : "";
+                if (!token.isEmpty()) Store.prefs(this).edit().putString("pushToken", token).apply();
+                replyTo(reply, id, "token", token);
+            });
+        } catch (Exception e) {
+            replyTo(reply, id, "token", "");
+        }
+    }
+
+    private void applyCacheMode() {
+        if (webView == null) return;
+        boolean online = !"none".equals(networkType());
+        webView.getSettings().setCacheMode(online ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_CACHE_ELSE_NETWORK);
+    }
+
+    private ConnectivityManager.NetworkCallback netCallback;
+
+    private void watchNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            netCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(android.net.Network network) { runOnUiThread(MainActivity.this::applyCacheMode); }
+                @Override public void onLost(android.net.Network network) { runOnUiThread(MainActivity.this::applyCacheMode); }
+            };
+            cm.registerDefaultNetworkCallback(netCallback);
+        } catch (Exception ignored) { }
+    }
+
+    private String networkType() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if (nc == null) return "none";
+            if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "wifi";
+            if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return "cellular";
+            return cm.isActiveNetworkMetered() ? "cellular" : "wifi";
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+    /** Short vibrations: tick (tabs), click (taps), heavy, success (submitted), celebrate (badges, rank up). */
+    @SuppressWarnings("deprecation")
+    private void haptic(String kind) {
+        Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        if (v == null || !v.hasVibrator()) return;
+        try {
+            if ("celebrate".equals(kind)) {
+                long[] t = {0, 40, 70, 40, 70, 90, 60, 140};
+                if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(t, -1)); else v.vibrate(t, -1);
+                return;
+            }
+            if ("success".equals(kind)) {
+                long[] t = {0, 30, 60, 50};
+                if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(t, -1)); else v.vibrate(t, -1);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                int effect = "tick".equals(kind) ? VibrationEffect.EFFECT_TICK
+                        : "heavy".equals(kind) ? VibrationEffect.EFFECT_HEAVY_CLICK : VibrationEffect.EFFECT_CLICK;
+                v.vibrate(VibrationEffect.createPredefined(effect));
+            } else if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createOneShot("heavy".equals(kind) ? 35 : "tick".equals(kind) ? 8 : 15, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                v.vibrate(15);
+            }
+        } catch (Exception ignored) { /* no vibration */ }
+    }
+
+    /** Shares a picture made by the app (role card, badge, month in review) to WhatsApp, Instagram... */
+    private void shareImage(String dataUrl, String text) {
+        io.execute(() -> {
+            try {
+                String b64 = dataUrl.substring(dataUrl.indexOf(',') + 1);
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                File dir = new File(getCacheDir(), "shares");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("no folder");
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                File out = new File(dir, "unscripted-" + System.currentTimeMillis() + ".png");
+                try (FileOutputStream os = new FileOutputStream(out)) { os.write(bytes); }
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".updates", out);
+                Intent send = new Intent(Intent.ACTION_SEND)
+                        .setType("image/png")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (text != null && !text.isEmpty()) send.putExtra(Intent.EXTRA_TEXT, text);
+                main.post(() -> {
+                    try { startActivity(Intent.createChooser(send, "Share")); } catch (Exception e) { toast("No app to share with."); }
+                });
+            } catch (Exception e) {
+                main.post(() -> toast("Couldn't create the picture."));
+            }
+        });
     }
 
     private void toast(String text) {

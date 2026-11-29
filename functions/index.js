@@ -387,3 +387,8 @@ exports.castVote = onCall(async (request) => {
 
   return { ok: true };
 });
+
+// ------------------------------------------------------------------
+// Android app: push notifications and QR attendance (see app-notifications.js)
+// ------------------------------------------------------------------
+Object.assign(exports, require("./app-notifications"));

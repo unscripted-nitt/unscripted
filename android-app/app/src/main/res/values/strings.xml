@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Unscripted</string>
+    <string name="widget_name">Unscripted: next meet</string>
+    <string name="widget_desc">Your next meet, your role, rank and streak</string>
 </resources>

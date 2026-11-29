@@ -154,6 +154,7 @@
     tabs.addEventListener('click', (e) => {
       const t = e.target.closest('.ux-tab');
       if (!t) return;
+      if (window.__uxHaptic) window.__uxHaptic('tick');
       if (t.dataset.more) { openMore(); return; }
       const id = t.dataset.section;
       if (id === currentSection()) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
@@ -261,6 +262,7 @@
             <span class="ux-tile-ic">${icon ? icon.innerHTML : ''}${badgeOn ? `<span class="ux-badge">${esc(text(badge))}</span>` : ''}</span>
             <span class="ux-tile-lbl">${esc(cleanLabel(item))}</span></button>`;
         }).join('')}</div>`).join('')}
+      ${extrasHtml()}
       <h4 class="ux-group">App</h4>
       <div class="ux-list">
         <button class="ux-row" type="button" data-act="home">${svg('globe')}<span>Club home</span></button>
@@ -270,6 +272,13 @@
     body.onclick = (e) => {
       const tile = e.target.closest('[data-tile]');
       const act = e.target.closest('[data-act]');
+      const extra = e.target.closest('[data-extra]');
+      if (extra) {
+        const item = (window.__uxMoreExtras || [])[Number(extra.dataset.extra)];
+        closeMore(true);
+        if (item && typeof item.onClick === 'function') setTimeout(() => item.onClick(), 220);
+        return;
+      }
       if (tile) {
         const item = tiles[Number(tile.dataset.tile)];
         // Turn this history entry into the section's entry, then open it.
@@ -293,6 +302,16 @@
     $('.ux-sheet', sheet).style.transform = '';
     $('.ux-sheet', sheet).scrollTop = 0;
     pushState('more');
+  }
+
+  // Extra tiles added by feat.js (Android-only features).
+  function extrasHtml() {
+    const list = (window.__uxMoreExtras || []).map((x, i) => ({ ...x, i })).filter((x) => !x.when || x.when());
+    if (!list.length) return '';
+    const groups = {};
+    list.forEach((x) => { (groups[x.group || 'Features'] = groups[x.group || 'Features'] || []).push(x); });
+    return Object.entries(groups).map(([g, items]) => `<h4 class="ux-group">${esc(g)}</h4><div class="ux-grid">${items.map((x) =>
+      `<button class="ux-tile" type="button" data-extra="${x.i}"><span class="ux-tile-ic">${x.icon || ''}${x.badge && x.badge() ? `<span class="ux-badge">${esc(x.badge())}</span>` : ''}</span><span class="ux-tile-lbl">${esc(x.label)}</span></button>`).join('')}</div>`).join('');
   }
 
   function closeMore(viaHistory) {
@@ -342,6 +361,7 @@
 
   window.addEventListener('popstate', () => {
     if (ignorePop > 0) { ignorePop--; return; }
+    if (typeof window.__uxOverlayClose === 'function') { const f = window.__uxOverlayClose; window.__uxOverlayClose = null; f(); return; }
     if (sheet && !sheet.hidden) { closeMore(false); return; }
     const m = visibleModal();
     if (m) { modalPushed = false; closeModal(m); return; }
@@ -550,13 +570,13 @@
       const top = rows.slice(0, 3);
       const order = [1, 0, 2].filter((i) => top[i]);
       const podium = order.map((i) => `
-        <div class="ux-pod ux-pod-${i + 1} ${top[i].me ? 'ux-me' : ''}">
+        <div class="ux-pod ux-pod-${i + 1} ${top[i].me ? 'ux-me' : ''}" data-name="${esc(top[i].name)}">
           <span class="ux-pod-av">${esc(initials(top[i].name))}<i>${i + 1}</i></span>
           <b>${esc(top[i].name.split(' ')[0])}</b><small>${top[i].pts} pts</small>
           <div class="ux-pod-block"></div>
         </div>`).join('');
       const list = rows.slice(3).map((r, k) => `
-        <div class="ux-rank-row ${r.me ? 'ux-me' : ''}">
+        <div class="ux-rank-row ${r.me ? 'ux-me' : ''}" data-name="${esc(r.name)}">
           <span class="ux-rank-n">${k + 4}</span>
           <span class="ux-rank-av">${esc(initials(r.name))}</span>
           <span class="ux-rank-name">${esc(r.name)}${r.me ? ' <em>you</em>' : ''}<small>${r.roles} role${r.roles === 1 ? '' : 's'}</small></span>
@@ -596,6 +616,7 @@
       if (startY === null) return;
       startY = null;
       if (dist * 0.5 >= 70) {
+        if (window.__uxHaptic) window.__uxHaptic('heavy');
         ind.classList.add('spin');
         ind.style.transform = '';
         setTimeout(() => location.reload(), 250);
@@ -640,6 +661,9 @@
     setupPullToRefresh();
     root.classList.add('ux-ready');
     post({ type: 'dashReady', kind: KIND });
+    window.__uxDash = { kind: KIND, goSection, currentSection, openMore, myName, initials, pushState, back };
+    ['/app/feat.css'].forEach((href) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); });
+    ['/app/feat.js', '/app/tools.js'].forEach((src) => { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.head.appendChild(sc); });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

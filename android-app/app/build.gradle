@@ -2,6 +2,13 @@ plugins {
     id 'com.android.application'
 }
 
+// Push notifications need the Firebase config file for this Android app
+// (see README, "Push notifications"). Without it the app still builds and
+// works; it just can't receive push notifications.
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
 // The GitHub workflow passes these in. Building on your own computer without
 // them still works; the APK is then signed with your local debug key.
 def keystorePath  = System.getenv('UNSCRIPTED_KEYSTORE_PATH')
@@ -64,4 +71,8 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.core:core-splashscreen:1.0.1'
     implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.work:work-runtime:2.9.1'
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
 }

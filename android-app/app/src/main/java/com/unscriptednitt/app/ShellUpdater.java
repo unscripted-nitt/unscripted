@@ -29,7 +29,7 @@ final class ShellUpdater {
 
     /** Files that are kept up to date. They must exist in assets/app as well. */
     static final String[] FILES = {
-            "index.html", "app.css", "app.js", "auth.js", "dash.css", "dash.js",
+            "index.html", "app.css", "app.js", "auth.js", "dash.css", "dash.js", "feat.css", "feat.js", "tools.js",
             "img/hero.webp", "img/mark.png", "img/wordmark.png",
     };
 

@@ -325,6 +325,64 @@ service cloud.firestore {
       allow delete: if isPrimaryAdmin();
     }
 
+    // ── Android app only (the website never reads or writes these) ──
+
+    // Push notification tokens, one doc per phone, written by the app.
+    match /deviceTokens/{uid}/tokens/{tokenId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token', 'platform', 'updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() < 4096;
+    }
+
+    // Kudos: a short private note from one member to another.
+    match /kudos/{id} {
+      allow read: if isMember()
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['fromUid', 'fromName', 'toUid', 'toName', 'message', 'createdAt'])
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.toUid is string
+        && request.resource.data.toUid != request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.toUid))
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 200;
+    }
+
+    // QR attendance: admins open a QR session for a meet (the code stays
+    // admin-only); members check in with the code they scanned and the
+    // appQrCheckin Cloud Function marks them present.
+    match /qrSessions/{eventId} {
+      allow read, write: if isAdmin();
+    }
+    match /attendanceCheckins/{id} {
+      allow read: if isAdmin() || (isMember() && resource.data.uid == request.auth.uid);
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['eventId', 'uid', 'name', 'code', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.eventId + '_' + request.auth.uid
+        && request.resource.data.code is string
+        && request.resource.data.code.size() <= 64;
+      // A rejected check-in (e.g. expired QR) can be cleared and tried again.
+      allow delete: if isMember() && resource.data.uid == request.auth.uid
+        && resource.data.get('status', '') != 'ok';
+    }
+
+    // Poll votes for chat polls posted from the app (one vote per member per poll).
+    match /pollVotes/{id} {
+      allow read: if isMember();
+      allow create, update: if isMember()
+        && request.resource.data.keys().hasOnly(['msgId', 'uid', 'option', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.msgId + '_' + request.auth.uid
+        && request.resource.data.option is int
+        && request.resource.data.option >= 0
+        && request.resource.data.option < 6;
+      allow delete: if isMember() && resource.data.uid == request.auth.uid;
+    }
+
     match /rateLimits/{id} {
       allow read, write: if false; // Cloud Functions only
     }
