@@ -146,6 +146,51 @@ Everything except notifications works without this.
 5. Push to GitHub, wait for the build, install the new APK, and tap
    **Turn on notifications** in the "What's new" screen.
 
+## Unscripted Arena (speaking games, app only)
+
+A game section on the app's home screen (the purple **Unscripted Arena** card,
+and a banner on the member home). Anyone can play without signing in. Files:
+`app/src/main/assets/app/arena/` plus `ArenaFace.java` and `ArenaSpeech.java`.
+
+- **Seven games**, all driven by your voice and analysed on the phone (nothing
+  is recorded or uploaded): Living Audience, Voice Flight, Pause Rhythm,
+  Filler Minefield, Pace Racer, Hot Seat and Word Forge.
+- **Journey** (3 chapters, 4 bosses), **Daily Workout**, **Daily Mic Drop**
+  (same prompt for everyone, shareable result grid), **Speech Review** after
+  each round, XP and levels, streaks with freezes, daily quests and badges.
+- **Works offline.** Only signing up and the weekly leagues need the internet.
+- **Light on battery:** graphics are capped at 30 fps, simpler on low-memory
+  phones or in battery saver; the camera (optional, Living Audience only)
+  runs at its lowest frame rate and stops when the round ends.
+- **Sign-up** is email + a 6-digit code. It saves progress and joins the
+  weekly leagues (Bronze → Diamond, top 7 move up every Monday). Club members
+  (anyone with a website login) get a ⭐.
+
+### Setting up Arena sign-up (one time)
+
+The games work without this; only "Save progress · sign up" and leagues need it.
+
+1. Use the club Gmail. Turn on **2-Step Verification**
+   (myaccount.google.com → Security), then create an **App password**
+   (myaccount.google.com/apppasswords). Copy the 16 letters.
+2. Copy `functions/arena.js`, `functions/index.js` and
+   `functions/package.json` into the repository's `functions` folder.
+3. In the repository folder, save the two secrets (they go to Google Secret
+   Manager, not into the code), then deploy:
+   ```
+   firebase functions:secrets:set ARENA_MAIL_USER     (paste the Gmail address)
+   firebase functions:secrets:set ARENA_MAIL_PASS     (paste the app password)
+   cd functions
+   npm install
+   cd ..
+   firebase deploy --only functions
+   ```
+   To change the password later, set ARENA_MAIL_PASS again and deploy.
+4. `firebase.json` must say `"runtime": "nodejs22"`.
+
+No database rule changes are needed: the Arena's collections (`arena…`) can
+only be read and written by these functions.
+
 ## The app's own screens
 
 Before login, the app shows its own phone-designed screens instead of the

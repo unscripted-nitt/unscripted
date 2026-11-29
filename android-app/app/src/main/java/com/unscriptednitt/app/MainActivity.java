@@ -18,6 +18,8 @@ import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.view.WindowManager;
 import android.os.Bundle;
+import android.app.ActivityManager;
+import android.os.PowerManager;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,6 +33,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -275,6 +278,17 @@ public class MainActivity extends AppCompatActivity {
     private int pendingScanId;
     private JavaScriptReplyProxy pendingPushReply;
     private int pendingPushId;
+
+    // Unscripted Arena (assets/app/arena): microphone, camera and speech-to-text.
+    private ActivityResultLauncher<String> micPermissionLauncher;
+    private ActivityResultLauncher<String> cameraPermissionLauncher;
+    private PermissionRequest pendingWebPermission;
+    private Runnable afterMicGranted;
+    private Runnable afterMicDenied;
+    private Runnable afterCameraGranted;
+    private Runnable afterCameraDenied;
+    private ArenaFace arenaFace;
+    private final ArenaSpeech arenaSpeech = new ArenaSpeech();
     private PendingDownload pendingDownload;
 
     private View fullscreenView;
@@ -387,7 +401,8 @@ public class MainActivity extends AppCompatActivity {
         // Offline: use the saved copy of pages (the dashboard opens from it).
         applyCacheMode();
         watchNetwork();
-        s.setUserAgentString(s.getUserAgentString() + " UnscriptedApp/" + BuildConfig.VERSION_NAME);
+        // "Arena/1" tells the screens this build has the Arena's microphone/camera support.
+        s.setUserAgentString(s.getUserAgentString() + " UnscriptedApp/" + BuildConfig.VERSION_NAME + " Arena/1");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -435,6 +450,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                stopArenaDevices();
                 if (url != null && url.startsWith("http")) showingOffline = false;
                 watchShellLoad(url);
             }
@@ -661,6 +677,32 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
 
+        /** Microphone for the Arena's voice games (our own pages only; never the camera). */
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            String origin = request.getOrigin() == null ? "" : request.getOrigin().toString();
+            boolean audioOnly = request.getResources().length > 0;
+            for (String r : request.getResources()) {
+                if (!PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) audioOnly = false;
+            }
+            if (!origin.startsWith(SITE_ORIGIN) || !audioOnly) {
+                request.deny();
+                return;
+            }
+            if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            } else {
+                if (pendingWebPermission != null) pendingWebPermission.deny();
+                pendingWebPermission = request;
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+            }
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (pendingWebPermission == request) pendingWebPermission = null;
+        }
+
         /** File inputs: member photos, gallery images and Excel/CSV imports. */
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -797,6 +839,27 @@ public class MainActivity extends AppCompatActivity {
 
         notifPermissionLauncher = registerForActivityResult(
                 new ActivityResultContracts.RequestPermission(), granted -> sendPushToken());
+
+        micPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(), granted -> {
+                    PermissionRequest web = pendingWebPermission;
+                    pendingWebPermission = null;
+                    if (web != null) {
+                        if (granted) web.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE}); else web.deny();
+                    }
+                    Runnable r = granted ? afterMicGranted : afterMicDenied;
+                    afterMicGranted = null;
+                    afterMicDenied = null;
+                    if (r != null) r.run();
+                });
+
+        cameraPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(), granted -> {
+                    Runnable r = granted ? afterCameraGranted : afterCameraDenied;
+                    afterCameraGranted = null;
+                    afterCameraDenied = null;
+                    if (r != null) r.run();
+                });
 
         scanLauncher = registerForActivityResult(new ScanContract(), result -> {
             JSONObject r = new JSONObject();
@@ -954,6 +1017,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        stopArenaDevices();
         webView.onPause();
         CookieManager.getInstance().flush();
         super.onPause();
@@ -967,6 +1031,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        stopArenaDevices();
         io.shutdown();
         if (netCallback != null) {
             try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCallback); } catch (Exception ignored) { }
@@ -1203,6 +1268,36 @@ public class MainActivity extends AppCompatActivity {
             case "reliability":
                 openReliabilitySettings();
                 return true;
+            case "arenaDevice":
+                arenaDeviceInfo(reply, id);
+                return true;
+            case "arenaMic":
+                withPermission(Manifest.permission.RECORD_AUDIO, true,
+                        () -> replyBool(reply, id, "granted", true),
+                        () -> replyBool(reply, id, "granted", false));
+                return true;
+            case "arenaFaceWarm":
+                // Fetch the face model ahead of time (Google Play services, once per phone).
+                ArenaFace.warmUp();
+                return true;
+            case "arenaFace":
+                if (!msg.optBoolean("on", false)) {
+                    if (arenaFace != null) arenaFace.stop();
+                    return true;
+                }
+                withPermission(Manifest.permission.CAMERA, false, () -> startArenaFace(reply, id), () -> replyBool(reply, id, "ok", false));
+                return true;
+            case "speechStart":
+                withPermission(Manifest.permission.RECORD_AUDIO, true, () -> {
+                    boolean ok = arenaSpeech.start(this, msg.optString("lang", "en-IN"), m -> {
+                        try { reply.postMessage(m.toString()); } catch (Exception ignored) { /* page gone */ }
+                    });
+                    replyBool(reply, id, "ok", ok);
+                }, () -> replyBool(reply, id, "ok", false));
+                return true;
+            case "speechStop":
+                arenaSpeech.stop();
+                return true;
             case "appInfo":
                 JSONObject info = new JSONObject();
                 try {
@@ -1268,6 +1363,100 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception ignored) { /* assume on */ }
         return true;
+    }
+
+    // ------------------------------------------------------------ arena
+
+    private boolean hasPermission(String permission) {
+        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Runs granted/denied after asking for a permission if needed (one request at a time). */
+    private void withPermission(String permission, boolean mic, Runnable granted, Runnable denied) {
+        if (hasPermission(permission)) { granted.run(); return; }
+        if (mic) {
+            if (afterMicDenied != null) afterMicDenied.run();
+            afterMicGranted = granted;
+            afterMicDenied = denied;
+            micPermissionLauncher.launch(permission);
+        } else {
+            if (afterCameraDenied != null) afterCameraDenied.run();
+            afterCameraGranted = granted;
+            afterCameraDenied = denied;
+            cameraPermissionLauncher.launch(permission);
+        }
+    }
+
+    private void replyBool(JavaScriptReplyProxy reply, int id, String key, boolean value) {
+        try {
+            JSONObject r = new JSONObject();
+            r.put("replyTo", id);
+            r.put(key, value);
+            reply.postMessage(r.toString());
+        } catch (Exception ignored) { /* page went away */ }
+    }
+
+    /** What the Arena needs to pick its settings: lite mode, speech-to-text, camera. */
+    private void arenaDeviceInfo(JavaScriptReplyProxy reply, int id) {
+        JSONObject info = new JSONObject();
+        try {
+            info.put("replyTo", id);
+            info.put("sdk", Build.VERSION.SDK_INT);
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            info.put("lowRam", am != null && am.isLowRamDevice());
+            info.put("memClass", am != null ? am.getMemoryClass() : 0);
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            info.put("powerSave", pm != null && pm.isPowerSaveMode());
+            info.put("onDeviceSpeech", ArenaSpeech.onDeviceAvailable(this));
+            info.put("speech", ArenaSpeech.anyAvailable(this));
+            info.put("camera", getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT));
+        } catch (Exception ignored) { /* send what we have */ }
+        reply.postMessage(info.toString());
+    }
+
+    private void startArenaFace(JavaScriptReplyProxy reply, int id) {
+        if (arenaFace != null) arenaFace.stop();
+        arenaFace = new ArenaFace(this, new ArenaFace.Listener() {
+            @Override
+            public void onFace(boolean present, float yaw, float pitch, float smile) {
+                try {
+                    JSONObject m = new JSONObject();
+                    m.put("type", "face");
+                    m.put("present", present);
+                    m.put("yaw", Math.round(yaw));
+                    m.put("pitch", Math.round(pitch));
+                    m.put("smile", Math.round(smile * 100) / 100.0);
+                    reply.postMessage(m.toString());
+                } catch (Exception ignored) { /* page went away */ }
+            }
+
+            @Override
+            public void onStatus(String status) {
+                try {
+                    JSONObject m = new JSONObject();
+                    m.put("type", "face");
+                    m.put("status", status);
+                    reply.postMessage(m.toString());
+                } catch (Exception ignored) { /* page went away */ }
+            }
+
+            @Override
+            public void onError(String why) {
+                try {
+                    JSONObject m = new JSONObject();
+                    m.put("type", "face");
+                    m.put("error", why);
+                    reply.postMessage(m.toString());
+                } catch (Exception ignored) { /* page went away */ }
+            }
+        });
+        arenaFace.start(() -> replyBool(reply, id, "ok", true), () -> replyBool(reply, id, "ok", false));
+    }
+
+    /** Releases the camera and speech recogniser (leaving the Arena or the app). */
+    private void stopArenaDevices() {
+        if (arenaFace != null) { arenaFace.stop(); arenaFace = null; }
+        arenaSpeech.stop();
     }
 
     private boolean ignoresBatteryOptimizations() {

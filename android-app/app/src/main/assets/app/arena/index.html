@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="theme-color" content="#0D0B14" />
+<title>Unscripted Arena</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,500;9..40,700;9..40,800;9..40,900&display=swap" />
+<link rel="stylesheet" href="/app/arena/arena.css" />
+</head>
+<body>
+<div class="ga-app" id="app">
+  <header class="ga-top">
+    <button class="ga-icon" data-act="exit" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+    <div class="ga-brand"><span class="ga-brand-mic"></span><b>ARENA</b></div>
+    <div class="ga-top-chips">
+      <button class="ga-chip ga-chip-streak" data-act="streak" aria-label="Streak"><i class="ga-flame"></i><b id="topStreak">0</b></button>
+      <button class="ga-chip ga-chip-xp" data-act="profile-tab" aria-label="Level"><i class="ga-bolt"></i><b id="topLevel">1</b></button>
+    </div>
+  </header>
+
+  <main class="ga-views">
+    <section class="ga-view" data-view="home"></section>
+    <section class="ga-view" data-view="journey"></section>
+    <section class="ga-view" data-view="leagues"></section>
+    <section class="ga-view" data-view="profile"></section>
+  </main>
+
+  <nav class="ga-tabs">
+    <button class="ga-tab" data-tab="home"><i class="ga-ti ga-ti-home"></i><span>Play</span></button>
+    <button class="ga-tab" data-tab="journey"><i class="ga-ti ga-ti-map"></i><span>Journey</span></button>
+    <button class="ga-tab" data-tab="leagues"><i class="ga-ti ga-ti-trophy"></i><span>Leagues</span></button>
+    <button class="ga-tab" data-tab="profile"><i class="ga-ti ga-ti-me"></i><span>Me</span></button>
+  </nav>
+</div>
+
+<div class="ga-layer" id="layer" hidden></div>
+<div class="ga-toast" id="toast"></div>
+
+<script src="/app/arena/engine.js"></script>
+<script src="/app/arena/analyzer.js"></script>
+<script src="/app/arena/content.js"></script>
+<script src="/app/arena/arena.js"></script>
+</body>
+</html>

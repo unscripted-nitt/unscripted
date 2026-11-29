@@ -392,3 +392,8 @@ exports.castVote = onCall(async (request) => {
 // Android app: push notifications and QR attendance (see app-notifications.js)
 // ------------------------------------------------------------------
 Object.assign(exports, require("./app-notifications"));
+
+// ------------------------------------------------------------------
+// Android app: Unscripted Arena sign-up, sync and leagues (see arena.js)
+// ------------------------------------------------------------------
+Object.assign(exports, require("./arena"));

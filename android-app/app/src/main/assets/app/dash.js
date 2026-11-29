@@ -452,6 +452,24 @@
     return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   }
 
+  /* Unscripted Arena: speaking games (app builds that support it say "Arena/1"). */
+  function buildArenaBanner(after) {
+    if (!/\bArena\/\d/.test(navigator.userAgent) || $('.ux-arena')) return;
+    let st = null;
+    try { st = JSON.parse(localStorage.getItem('unscripted-arena:v1') || 'null'); } catch (_) { st = null; }
+    const day = Math.floor((Date.now() + 5.5 * 3600e3) / 864e5);
+    const streak = st && st.streak && st.streak.count > 0 && st.streak.last >= day - 1 ? st.streak.count : 0;
+    const trained = st && st.streak && st.streak.last === day;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ux-arena';
+    b.innerHTML = `<span class="ux-arena-ic"><svg viewBox="0 0 24 24"><path d="M7 9.5h3M8.5 8v3M15 9h.01M17 11h.01"/><path d="M6.5 5h11a4.5 4.5 0 0 1 4.4 5.4l-1.2 6a3 3 0 0 1-5.2 1.4L13.4 15h-2.8l-2.1 2.8a3 3 0 0 1-5.2-1.4l-1.2-6A4.5 4.5 0 0 1 6.5 5z"/></svg></span>
+      <span class="ux-arena-txt"><b>Unscripted Arena</b><small>${trained ? 'You trained today — nice!' : streak ? `Keep your ${streak}-day streak alive` : 'Speaking games · daily workout'}</small></span>
+      ${streak ? `<span class="ux-arena-streak">🔥 ${streak}</span>` : ''}<span class="ux-arena-go">PLAY</span>`;
+    b.addEventListener('click', () => { location.href = '/app/arena/index.html'; });
+    after.after(b);
+  }
+
   function buildProgressHero() {
     const sec = sectionEl('progress');
     if (!sec) return;
@@ -472,6 +490,7 @@
         </div>
       </div>`;
     sec.prepend(hero);
+    buildArenaBanner(hero);
     $('.ux-hero-link', hero).addEventListener('click', () => {
       const card = $('#pathwaySteps');
       if (card) card.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'start' });

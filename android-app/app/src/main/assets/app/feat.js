@@ -677,9 +677,11 @@
     if (!res) { r5(false, 'The server didn\'t answer. The notification functions aren\'t deployed: run <b>firebase deploy --only functions</b>.'); return; }
     if (res.status !== 'sent') {
       const err = (res.errors || []).join('<br>');
-      const hint = /sender|mismatch|third-party|credential|auth/i.test(err)
-        ? 'The Android app in Firebase is registered in a different project, or google-services.json is from another project. Download it again from <b>this</b> project.'
-        : res.status === 'no-devices' ? 'No phone is saved for your account.' : '';
+      const hint = /permission|cloudmessaging\.messages\.create|mismatched-credential/i.test(err)
+        ? 'The server isn\'t allowed to send notifications. In Google Cloud → IAM, give the <b>…-compute@developer.gserviceaccount.com</b> account the role <b>Firebase Cloud Messaging API Admin</b>.'
+        : /sender|third-party|registration-token-not-registered|invalid-registration/i.test(err)
+          ? 'This phone\'s notification token is from another Firebase project or is out of date. Make sure google-services.json is from <b>this</b> project, rebuild, and open the app once.'
+          : res.status === 'no-devices' ? 'No phone is saved for your account.' : '';
       r5(false, `${esc(res.status)}${hint ? '. ' + hint : ''}${err ? `<br><code>${esc(err)}</code>` : ''}`);
       return;
     }
@@ -698,12 +700,11 @@
   /* ───────────────────────── what's new ───────────────────────── */
 
   const WHATS_NEW = [
+    ['🎮', 'Unscripted Arena', 'Seven speaking games, a Journey with bosses, a daily Mic Drop and weekly leagues. Tap the purple banner on Home.'],
     ['🔔', 'Notifications', 'Now arrive even when the app is closed.'],
     ['⏰', 'Meet reminders', 'Your role the evening before, and a "silence your phone?" nudge before it starts.'],
-    ['📱', 'Home-screen widget', 'Next meet, your role, rank and streak at a glance.'],
     ['📷', 'QR attendance', 'Scan the admin\'s QR at the meet to mark yourself present.'],
     ['🎉', 'Kudos, polls and profiles', 'Tap any member to see their journey and send kudos.'],
-    ['📊', 'Month in review', 'Your speeches, roles and awards as a story you can share.'],
     ['✨', 'Share cards', 'Share your role, badges and rank on WhatsApp and Instagram.'],
   ];
   async function whatsNew(info) {
@@ -736,6 +737,9 @@
   };
   window.UX = UX;
 
+  if (/\bArena\/\d/.test(navigator.userAgent)) {
+    addMore({ group: 'Play', label: 'Unscripted Arena', icon: ICON('<path d="M7 9.5h3M8.5 8v3M15 9h.01M17 11h.01"/><path d="M6.5 5h11a4.5 4.5 0 0 1 4.4 5.4l-1.2 6a3 3 0 0 1-5.2 1.4L13.4 15h-2.8l-2.1 2.8a3 3 0 0 1-5.2-1.4l-1.2-6A4.5 4.5 0 0 1 6.5 5z"/>'), onClick: () => { location.href = '/app/arena/index.html'; } });
+  }
   addMore({ group: 'App', label: 'App settings', icon: ICON('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'), onClick: openSettings });
 
   addMore({ group: 'App', label: 'Test notifications', icon: ICON('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>'), onClick: () => testNotifications() });

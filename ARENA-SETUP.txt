@@ -1,0 +1,64 @@
+UNSCRIPTED ARENA (Season 1) - SETUP
+===================================
+
+The games work as soon as you install the new APK (parts A and C).
+Part B (about 10 minutes, one time) is only for "Sign up" and the weekly leagues.
+
+
+A. THE APP
+----------
+1. On GitHub, replace the android-app folder with the android-app folder from
+   this zip, like last time.
+   Keep your google-services.json in android-app/app/ (it is not in this zip).
+2. Wait for the green tick in Actions, download the new APK and install it.
+
+
+B. SIGN-UP EMAILS (one time)
+----------------------------
+The 6-digit codes are emailed from the club Gmail.
+
+1. Sign in to the club Gmail in a browser.
+   Go to myaccount.google.com -> Security -> turn on 2-Step Verification.
+2. Go to myaccount.google.com/apppasswords
+   Name it "Unscripted Arena" -> Create. Copy the 16 letters it shows.
+3. On your computer, copy the 4 files from this zip's "functions" folder into
+   C:\Users\ADVAIT\Downloads\main code\unscripted-main\functions
+   (replace the old ones). Also put them in the functions folder on GitHub.
+4. Open cmd and run these one at a time:
+
+     cd "C:\Users\ADVAIT\Downloads\main code\unscripted-main"
+     firebase functions:secrets:set ARENA_MAIL_USER
+        -> paste the club Gmail address, press Enter
+     firebase functions:secrets:set ARENA_MAIL_PASS
+        -> paste the 16-letter app password, press Enter
+
+   What you paste stays hidden; that's normal. If it asks to enable
+   "secretmanager.googleapis.com", type y and press Enter.
+
+5. Then run:
+
+     cd functions
+     npm install
+     cd ..
+     firebase deploy --only functions
+
+   Wait for "Deploy complete!".
+
+   Your firebase.json must still say "runtime": "nodejs22" (you set this last time).
+   No database rules change this time.
+
+
+C. TRY IT
+---------
+Open the app -> tap the purple "Unscripted Arena" card -> play a game.
+Then Me -> "Save progress - sign up" -> enter your email -> type the code
+from the email (check spam the first time).
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+- "Couldn't send the email": the app password or Gmail address is wrong.
+  Run:  firebase functions:secrets:set ARENA_MAIL_PASS
+  paste the app password again, then:  firebase deploy --only functions
+- The mic or camera doesn't work: Android Settings -> Apps -> Unscripted ->
+  Permissions -> allow Microphone (and Camera for Living Audience).

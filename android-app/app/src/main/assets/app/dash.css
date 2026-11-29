@@ -53,7 +53,7 @@ html.ux-scrolled .ux-bar {
 .ux-avatar-btn { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 50%; flex-shrink: 0; }
 .ux-avatar-btn .dash-avatar { width: 36px !important; height: 36px !important; font-size: 0.8rem !important; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px rgba(255, 87, 14, 0.55); }
 .ux-bar-title { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; height: 100%; }
-.ux-bar-mark { height: 26px; width: auto; position: absolute; transition: opacity 0.2s, transform 0.2s; }
+.ux-bar-mark { height: 48px; width: auto; max-width: 62%; object-fit: contain; position: absolute; transition: opacity 0.2s, transform 0.2s; }
 html[data-theme="light"] .ux-bar-mark { filter: invert(1) hue-rotate(180deg) saturate(1.4); }
 .ux-bar-text { font-family: var(--font-body); font-weight: 800; font-size: 16.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; opacity: 0; transform: translateY(4px); transition: opacity 0.2s, transform 0.2s; }
 html.ux-scrolled .ux-bar-text { opacity: 1; transform: none; }
@@ -274,7 +274,8 @@ html.ux-ready #adminLabel { display: none !important; }
 html.ux-ready #section-progress.active { display: flex !important; flex-direction: column; }
 html.ux-ready #section-progress > .section-title,
 html.ux-ready #section-progress > .section-sub { display: none !important; }
-#section-progress > .ux-hero { order: -3; }
+#section-progress > .ux-hero { order: -4; }
+#section-progress > .ux-arena { order: -3; margin: 0 0 14px; }
 #section-progress > .stats-cards { order: -2; }
 #section-progress > #upcomingRolesCard { order: -1; }
 
@@ -377,3 +378,20 @@ html.ux-app[data-theme="light"] .ux-tile { background: var(--surface2); }
 @media (prefers-reduced-motion: reduce) {
   html.ux-app *, html.ux-app *::before, html.ux-app *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* Unscripted Arena banner (member home) */
+.ux-arena {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin: 12px 0 4px; padding: 12px 14px; border: 0; border-radius: 18px;
+  font: inherit; text-align: left; color: #fff; cursor: pointer;
+  background: linear-gradient(120deg, #6D28D9 0%, #4C1D95 55%, #2E1065 100%);
+  box-shadow: 0 10px 24px rgba(76, 29, 149, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.1), inset 0 -3px 0 rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+.ux-arena:active { transform: scale(0.98); }
+.ux-arena-ic { width: 42px; height: 42px; flex-shrink: 0; display: grid; place-items: center; border-radius: 13px; background: rgba(255, 255, 255, 0.14); }
+.ux-arena-ic svg { width: 24px; height: 24px; fill: none; stroke: #FDE68A; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ux-arena-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ux-arena-txt b { font-size: 15.5px; font-weight: 800; }
+.ux-arena-txt small { font-size: 12.5px; color: rgba(255, 255, 255, 0.75); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ux-arena-streak { font-size: 13px; font-weight: 800; padding: 3px 8px; border-radius: 99px; background: rgba(255, 255, 255, 0.14); }
+.ux-arena-go { font-size: 12.5px; font-weight: 900; letter-spacing: 0.08em; color: #2E1065; background: #FDE047; padding: 7px 12px; border-radius: 11px; box-shadow: 0 3px 0 #CA8A04; }

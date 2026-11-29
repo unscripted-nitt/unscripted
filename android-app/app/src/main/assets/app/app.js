@@ -991,6 +991,7 @@ function bindEvents() {
       case 'back': if (history.state && history.state.pushed) history.back(); else navigate('home'); break;
       case 'primary-cta': if (state.session) openDashboard(); else navigate('signin'); break;
       case 'dashboard': openDashboard(); break;
+      case 'arena': openArena(); break;
       case 'story': {
         const open = $('#story').classList.toggle('open');
         t.textContent = open ? 'Show less' : 'Read more';
@@ -1047,6 +1048,39 @@ function bindEvents() {
   window.addEventListener('offline', () => setOffline(true));
 }
 
+/* ───────────────────────── Unscripted Arena entry ───────────────────────── */
+
+// Only app builds with the Arena's microphone support say "Arena/1".
+const HAS_ARENA = /\bArena\/\d/.test(navigator.userAgent);
+
+function setupArena() {
+  if (!HAS_ARENA) return;
+  $$('[data-action="arena"]').forEach((b) => { b.hidden = false; });
+  const chips = $('#arenaChips');
+  if (!chips) return;
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem('unscripted-arena:v1') || 'null'); } catch (_) { s = null; }
+  const day = Math.floor((Date.now() + 5.5 * 3600e3) / 864e5); // India time, like the Arena
+  const out = [];
+  if (s && s.xp > 0) {
+    let lvl = 1, left = s.xp, need = 80;
+    while (left >= need && lvl < 60) { left -= need; lvl++; need = 80 + (lvl - 1) * 35; }
+    const st = s.streak || {};
+    if (st.count > 0 && st.last >= day - 1) out.push(`🔥 ${st.count}-day streak`);
+    out.push(`⚡ Level ${lvl}`);
+    $('#arenaSub').textContent = st.last === day ? 'Nice — you trained today. Keep the streak going!' : 'Your daily workout is waiting. Keep your streak alive!';
+  }
+  const key = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const doneDrop = s && s.micdrop && s.micdrop[key];
+  out.push(doneDrop ? '🎤 Mic Drop done ✓' : `🎤 Mic Drop #${day - 20785} is live`);
+  chips.innerHTML = out.map((t) => `<span>${esc(t)}</span>`).join('');
+}
+
+function openArena() {
+  post({ type: 'haptic', kind: 'click' });
+  location.href = '/app/arena/index.html';
+}
+
 function startApp(route) {
   const boot = $('#boot');
   $('#app').hidden = false;
@@ -1058,6 +1092,8 @@ function startApp(route) {
   history.replaceState({ v: route.view }, '', '/#' + route.view);
 
   applySessionUI();
+  setupArena();
+  window.addEventListener('pageshow', (e) => { if (e.persisted) setupArena(); });
   bindEvents();
   setupScrollBars();
   setupPullToRefresh();
