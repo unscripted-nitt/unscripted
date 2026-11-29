@@ -120,7 +120,15 @@ events, speeches, members and photos appear without rebuilding the app.
   the dashboard (My Progress). If you signed in with the **Admin** tab, the
   app opens the admin portal instead. Logging out brings back the app's
   sign-in screen.
-- **Dashboards are unchanged:** they still come from the live website.
+- **Dashboards:** the member, admin and guest dashboards still come from the
+  live website and do all the work. Inside the app they get a phone layout on
+  top: an app header, a bottom tab bar, a **More** menu with every section,
+  a progress home card, a ranked leaderboard, sheet-style dialogs, collapsible
+  tips, pull-to-refresh, and back-button support. This lives in `dash.css`
+  and `dash.js` in the same folder. The tabs and More menu are built from
+  each dashboard's own sidebar, so sections added to the website appear in
+  the app automatically. To change which sections get a tab, edit `CONFIG`
+  at the top of `dash.js`.
 - **Editing the screens:** change the files in `assets/app/` and push. GitHub
   builds a new APK. Text like the About section and the stats (50+ members
   and so on) is in `index.html`.

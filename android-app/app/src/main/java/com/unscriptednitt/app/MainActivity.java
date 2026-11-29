@@ -138,6 +138,41 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Tells the app the page's background colour, so the status bar area matches it (light or dark theme). */
+    /**
+     * On the dashboards (member, admin, guest), loads the app's phone layout
+     * from assets/app (dash.css, dash.js). The website's own code still does
+     * all the work; this only changes how it looks and is navigated. The page
+     * stays hidden for a moment until the layout is ready (at most 2.5 s, so
+     * if anything goes wrong the website's normal layout shows instead).
+     */
+    private static final String DASH_HOOK_JS =
+            "(function(){\n" +
+            "  var p = location.pathname;\n" +
+            "  var kind = /\\/pages\\/admin-dashboard(\\.html)?$/.test(p) ? 'admin'\n" +
+            "    : /\\/pages\\/guest-dashboard(\\.html)?$/.test(p) ? 'guest'\n" +
+            "    : /\\/pages\\/dashboard(\\.html)?$/.test(p) ? 'member' : '';\n" +
+            "  if (!kind || window.__uxHook) return;\n" +
+            "  window.__uxHook = true;\n" +
+            "  var hide = document.createElement('style');\n" +
+            "  hide.textContent = 'html.ux-app:not(.ux-ready) body{opacity:0}';\n" +
+            "  function inject(){\n" +
+            "    var r = document.documentElement;\n" +
+            "    if (!r) return false;\n" +
+            "    r.classList.add('ux-app');\n" +
+            "    r.setAttribute('data-ux', kind);\n" +
+            "    var parent = document.head || r;\n" +
+            "    parent.appendChild(hide);\n" +
+            "    var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/app/dash.css'; parent.appendChild(l);\n" +
+            "    var s = document.createElement('script'); s.src = '/app/dash.js'; parent.appendChild(s);\n" +
+            "    setTimeout(function(){ if (hide.parentNode) hide.parentNode.removeChild(hide); }, 2500);\n" +
+            "    return true;\n" +
+            "  }\n" +
+            "  if (!inject()) {\n" +
+            "    var mo = new MutationObserver(function(){ if (inject()) mo.disconnect(); });\n" +
+            "    mo.observe(document, {childList:true, subtree:true});\n" +
+            "  }\n" +
+            "})();";
+
     private static final String BAR_HOOK_JS =
             "(function(){\n" +
             "  if (window.__unscriptedBar || !window.UnscriptedApp) return;\n" +
@@ -312,6 +347,7 @@ public class MainActivity extends AppCompatActivity {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(webView, DOWNLOAD_HOOK_JS, origins);
             WebViewCompat.addDocumentStartJavaScript(webView, BAR_HOOK_JS, origins);
+            WebViewCompat.addDocumentStartJavaScript(webView, DASH_HOOK_JS, origins);
         }
 
         // The website registers a service worker; requests it makes must get

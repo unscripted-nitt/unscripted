@@ -1,0 +1,379 @@
+/* Unscripted app: phone layout for the website's dashboards.
+   Loaded only inside the Android app. Uses the website's own colour variables
+   (--surface, --text, --orange ...) so light and dark themes keep working.
+   Structural changes apply once dash.js has built the app chrome (.ux-ready);
+   if it ever fails, the website's normal layout shows instead. */
+
+html.ux-app {
+  --ux-bar: 56px;
+  --ux-tabs: 66px;
+  --ux-r: 20px;
+  --ux-r-sm: 14px;
+  --ux-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+html.ux-app[data-theme="dark"] {
+  --text-mid: #B3ABA2;
+  --text-light: #847C73;
+  --border: rgba(240, 237, 232, 0.08);
+  --surface: #1A1613;
+  --surface2: #241F1A;
+  --surface3: #2E2822;
+}
+html.ux-app body { transition: opacity 0.15s ease; overscroll-behavior-y: none; }
+html.ux-app * { -webkit-tap-highlight-color: transparent; }
+
+/* ═══════════════ App chrome ═══════════════ */
+html.ux-ready .dash-top-nav,
+html.ux-ready .sidebar,
+html.ux-ready #sidebarOverlay,
+html.ux-ready .hamburger-dash,
+html.ux-ready .hamburger-admin,
+html.ux-ready #guestHamburger { display: none !important; }
+
+html.ux-ready .dash-body { padding-top: 0 !important; display: block !important; min-height: 100vh; }
+html.ux-ready .main-content {
+  margin: 0 !important;
+  max-width: 100vw !important;
+  padding: calc(var(--ux-bar) + 6px) 16px calc(var(--ux-tabs) + 28px) !important;
+}
+html.ux-ready body.has-warning .main-content { padding-bottom: calc(var(--ux-tabs) + 13rem) !important; }
+
+.ux-bar {
+  position: fixed; top: 0; left: 0; right: 0; height: var(--ux-bar); z-index: 900;
+  display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px;
+  background: var(--bg);
+  transition: background 0.2s, box-shadow 0.2s;
+}
+html.ux-scrolled .ux-bar {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(160%); backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: 0 1px 0 var(--border);
+}
+.ux-avatar-btn { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 50%; flex-shrink: 0; }
+.ux-avatar-btn .dash-avatar { width: 36px !important; height: 36px !important; font-size: 0.8rem !important; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px rgba(255, 87, 14, 0.55); }
+.ux-bar-title { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; height: 100%; }
+.ux-bar-mark { height: 26px; width: auto; position: absolute; transition: opacity 0.2s, transform 0.2s; }
+html[data-theme="light"] .ux-bar-mark { filter: invert(1) hue-rotate(180deg) saturate(1.4); }
+.ux-bar-text { font-family: var(--font-body); font-weight: 800; font-size: 16.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; opacity: 0; transform: translateY(4px); transition: opacity 0.2s, transform 0.2s; }
+html.ux-scrolled .ux-bar-text { opacity: 1; transform: none; }
+html.ux-scrolled .ux-bar-mark,
+html.ux-app:not(.ux-at-home) .ux-bar-mark { opacity: 0; transform: translateY(-4px); pointer-events: none; }
+.ux-bar-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.ux-icon-btn {
+  width: 42px !important; height: 42px !important; border-radius: 50% !important;
+  display: grid !important; place-items: center; background: none !important; border: 0 !important;
+  color: var(--text) !important; font-size: 1.15rem !important; position: relative !important; box-shadow: none !important;
+}
+.ux-icon-btn:active { background: var(--surface2) !important; }
+#notifBell.ux-icon-btn .notif-badge { top: 4px !important; right: 3px !important; }
+.ux-guest-avatar { font-family: var(--font-display); }
+
+/* Tab bar */
+.ux-tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; height: var(--ux-tabs); z-index: 900;
+  display: grid; padding: 6px 4px;
+  background: var(--bg); box-shadow: 0 -1px 0 var(--border);
+}
+.ux-tab { background: none; border: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--text-light); cursor: pointer; font-family: var(--font-body); padding: 0; }
+.ux-tab-ic { position: relative; width: 58px; height: 30px; border-radius: 999px; display: grid; place-items: center; transition: background 0.25s var(--ux-ease), transform 0.2s var(--ux-ease); }
+.ux-tab-lbl { font-size: 11.5px; font-weight: 700; }
+.ux-tab.on { color: var(--orange); }
+.ux-tab.on .ux-tab-ic { background: var(--orange-light); background: color-mix(in srgb, var(--orange) 15%, transparent); }
+.ux-tab:active .ux-tab-ic { transform: scale(0.9); }
+.ux-ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+.ux-badge {
+  position: absolute; top: -3px; right: 6px; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px; background: var(--orange); color: #fff; font-size: 10.5px; font-weight: 800;
+  display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); line-height: 1;
+}
+.ux-badge[hidden] { display: none; }
+
+/* More sheet */
+.ux-sheet-wrap { position: fixed; inset: 0; z-index: 2500; }
+.ux-sheet-wrap[hidden] { display: none; }
+.ux-sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.55); animation: uxFade 0.22s ease; }
+.ux-sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; max-height: 86vh; overflow-y: auto;
+  background: var(--surface); border-radius: 26px 26px 0 0; padding: 8px 18px 22px;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.35); animation: uxUp 0.3s var(--ux-ease); transition: transform 0.2s ease;
+}
+.ux-sheet-wrap.closing .ux-sheet { animation: uxDown 0.2s ease forwards; }
+.ux-sheet-wrap.closing .ux-sheet-backdrop { animation: uxFade 0.2s ease reverse forwards; }
+.ux-handle { width: 40px; height: 5px; border-radius: 3px; background: var(--border-strong); margin: 4px auto 14px; }
+.ux-profile { display: flex; align-items: center; gap: 14px; padding: 4px 4px 14px; border-bottom: 1px solid var(--border); }
+.ux-profile-avatar { width: 52px !important; height: 52px !important; font-size: 1.1rem !important; }
+.ux-profile b { display: block; font-size: 17px; font-weight: 800; color: var(--text); }
+.ux-profile small { display: block; color: var(--text-mid); font-size: 13px; font-weight: 600; margin-top: 2px; }
+.ux-group { font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-light); margin: 18px 4px 10px; font-family: var(--font-body); }
+.ux-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.ux-tile {
+  background: var(--surface2); border: 0; border-radius: 16px; padding: 14px 6px 12px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--text); font-family: var(--font-body);
+  transition: transform 0.15s var(--ux-ease), background 0.15s;
+}
+.ux-tile:active { transform: scale(0.96); }
+.ux-tile.on { background: color-mix(in srgb, var(--orange) 16%, var(--surface2)); color: var(--orange); }
+.ux-tile-ic { position: relative; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 1.1rem; color: var(--orange); background: color-mix(in srgb, var(--orange) 13%, transparent); }
+.ux-tile-ic .ux-badge { top: -6px; right: -8px; }
+.ux-tile-lbl { font-size: 12px; font-weight: 700; line-height: 1.25; text-align: center; }
+.ux-list { background: var(--surface2); border-radius: 16px; overflow: hidden; }
+.ux-row { width: 100%; display: flex; align-items: center; gap: 14px; padding: 14px 16px; background: none; border: 0; color: var(--text); font-family: var(--font-body); font-size: 15px; font-weight: 700; cursor: pointer; text-align: left; }
+.ux-row + .ux-row { border-top: 1px solid var(--border); }
+.ux-row:active { background: var(--surface3); }
+.ux-row .ux-ic { color: var(--text-mid); }
+.ux-row.ux-danger, .ux-row.ux-danger .ux-ic { color: #F05A4F; }
+
+/* Pull to refresh */
+.ux-ptr { position: fixed; top: calc(var(--ux-bar) + 4px); left: 50%; transform: translate(-50%, -60px); z-index: 950; width: 36px; height: 36px; border-radius: 50%; background: var(--surface3); box-shadow: 0 6px 20px rgba(0,0,0,0.3); opacity: 0; pointer-events: none; }
+.ux-ptr span { position: absolute; inset: 9px; border-radius: 50%; border: 2.5px solid var(--orange); border-right-color: transparent; }
+.ux-ptr.pull, .ux-ptr.spin { opacity: 1; }
+.ux-ptr.spin { transform: translate(-50%, 10px); transition: transform 0.2s var(--ux-ease); }
+.ux-ptr.spin span { animation: uxSpin 0.7s linear infinite; }
+
+@keyframes uxUp { from { transform: translateY(100%); } }
+@keyframes uxDown { to { transform: translateY(100%); } }
+@keyframes uxFade { from { opacity: 0; } }
+@keyframes uxSpin { to { transform: rotate(360deg); } }
+@keyframes uxRise { from { opacity: 0; transform: translateY(8px); } }
+
+/* ═══════════════ Page content ═══════════════ */
+html.ux-app .dash-section.active { animation: uxRise 0.3s var(--ux-ease); }
+html.ux-app .section-title { font-family: var(--font-display) !important; font-size: 30px !important; font-weight: 900 !important; line-height: 1.12 !important; margin: 6px 0 4px !important; letter-spacing: -0.01em; }
+html.ux-app .section-sub { font-size: 14px !important; color: var(--text-mid) !important; margin-bottom: 16px !important; }
+
+/* Tips (made collapsible by dash.js) */
+html.ux-app .ux-tip {
+  position: relative; cursor: pointer; padding: 11px 38px 11px 12px !important; margin-bottom: 16px !important;
+  border-radius: 14px !important; font-size: 13px !important; max-width: none !important;
+}
+html.ux-app .ux-tip > span { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+html.ux-app .ux-tip.open > span { display: block; }
+.ux-tip-chev { position: absolute; right: 10px; top: 10px; width: 18px; height: 18px; color: var(--text-light); transition: transform 0.2s; }
+.ux-tip.open .ux-tip-chev { transform: rotate(180deg); }
+
+/* Cards */
+html.ux-app .card {
+  border-radius: var(--ux-r) !important; padding: 18px 16px !important; margin-bottom: 14px !important;
+  background: var(--surface); border: 1px solid var(--border) !important; box-shadow: none !important;
+}
+html.ux-app .card[style*="padding:0"], html.ux-app .card[style*="padding: 0"] { padding: 0 !important; }
+html.ux-app .card h3 { font-size: 16px !important; font-weight: 800 !important; line-height: 1.3; }
+html.ux-app .card > h3:first-child { margin-bottom: 12px !important; }
+
+/* Stat cards: a sideways strip of compact tiles */
+html.ux-app .stats-cards {
+  display: flex !important; gap: 10px !important; overflow-x: auto; scroll-snap-type: x mandatory;
+  margin: 0 -16px 14px !important; padding: 2px 16px 4px; scroll-padding: 0 16px; scrollbar-width: none;
+}
+html.ux-app .stats-cards::-webkit-scrollbar { display: none; }
+html.ux-app .stat-card {
+  flex: 0 0 auto; min-width: 128px; scroll-snap-align: start; padding: 14px 14px 12px !important;
+  border-radius: 16px !important; text-align: left !important; transform: none !important;
+}
+html.ux-app .stat-card .big-num { font-size: 28px !important; }
+html.ux-app .stat-card .stat-name { font-size: 10.5px !important; letter-spacing: 0.06em !important; margin-top: 6px !important; white-space: normal; max-width: 140px; }
+html.ux-app .stat-card.ux-dup { display: none !important; }
+html.ux-app .stat-box { border-radius: 16px !important; padding: 16px !important; }
+html.ux-app .stat-box .num { font-size: 30px !important; }
+html.ux-app .grid-insights { grid-template-columns: 1fr 1fr !important; gap: 10px !important; }
+
+/* Forms */
+html.ux-app input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="color"]),
+html.ux-app select,
+html.ux-app textarea {
+  font-size: 16px !important; border-radius: 12px !important; min-height: 48px; font-family: var(--font-body);
+}
+html.ux-app textarea { min-height: 96px; }
+html.ux-app .form-group { margin-bottom: 14px !important; }
+html.ux-app .form-group label, html.ux-app .form-label { font-size: 11.5px !important; letter-spacing: 0.06em !important; color: var(--text-mid) !important; }
+html.ux-app .admin-grid-2, html.ux-app .admin-grid-half { grid-template-columns: 1fr !important; gap: 0 !important; }
+html.ux-app .roles-grid { grid-template-columns: 1fr 1fr !important; gap: 10px !important; }
+html.ux-app .roles-grid select { font-size: 14px !important; padding-left: 10px !important; padding-right: 24px !important; }
+
+/* Section headers that put title, text and buttons in one row: stack them */
+html.ux-app .ux-head { flex-direction: column !important; align-items: flex-start !important; gap: 10px !important; margin-bottom: 16px !important; }
+html.ux-app .ux-head > p { flex: none !important; font-size: 13.5px !important; }
+html.ux-app .ux-head > .section-title { margin: 6px 0 0 !important; }
+
+/* Buttons */
+html.ux-app .btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-align: center; min-height: 46px; padding: 0 22px !important; border-radius: 999px !important; font-size: 15px !important; font-weight: 700 !important; transform: none !important; }
+html.ux-app .btn-primary:active { transform: scale(0.97) !important; }
+html.ux-app .btn-sm { min-height: 36px; }
+html.ux-app .card > .btn-primary, html.ux-app #fbForm > .btn-primary, html.ux-app .modal-card .btn-primary { width: 100%; }
+html.ux-app .btn-danger, html.ux-app .btn-success, html.ux-app .btn-outline { min-height: 36px; border-radius: 10px !important; }
+
+/* Tables: sideways scroll with the first column pinned */
+.ux-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -2px; }
+html.ux-app .scroll-container { padding: 12px !important; }
+html.ux-app #leaderboardTable td:first-child, html.ux-app #leaderboardTable th:first-child,
+html.ux-app #rolesTable td:first-child, html.ux-app #rolesTable th:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+html.ux-app #leaderboardTable tr[style*="orange-light"] td:first-child { background: color-mix(in srgb, var(--orange) 12%, var(--surface)); }
+html.ux-app th { font-size: 10.5px !important; }
+html.ux-app td { font-size: 13.5px !important; }
+html.ux-app tr:hover td { background: inherit; }
+
+/* Dialogs become bottom sheets */
+html.ux-app .modal-overlay { align-items: flex-end !important; justify-content: center !important; padding: 0 !important; -webkit-backdrop-filter: blur(4px) !important; backdrop-filter: blur(4px) !important; }
+html.ux-app .modal-card {
+  width: 100% !important; max-width: none !important; max-height: 88vh !important;
+  border-radius: 26px 26px 0 0 !important; padding: 26px 18px 24px !important; border: 0 !important;
+  border-top: 0 !important; animation: uxUp 0.32s var(--ux-ease) !important;
+}
+html.ux-app .modal-card::before { content: ''; display: block; width: 40px; height: 5px; border-radius: 3px; background: var(--border-strong); margin: -14px auto 14px; }
+html.ux-app .modal-close { top: 14px !important; right: 14px !important; width: 34px !important; height: 34px !important; }
+
+/* Badges */
+html.ux-app .badges-grid { grid-template-columns: repeat(2, 1fr) !important; gap: 10px !important; }
+html.ux-app .badge-item { padding: 18px 10px 14px !important; border-radius: 16px !important; transform: none !important; }
+html.ux-app .badge-icon { transform: scale(0.88); }
+
+/* Progress / curriculum */
+html.ux-app .step-item { padding: 12px !important; border-radius: 14px !important; gap: 12px !important; }
+html.ux-app .step-info h4 { font-size: 14.5px !important; }
+html.ux-app .progress-bar-wrap { height: 10px !important; }
+html.ux-app #pathwaySteps [style*="grid-template-columns:1fr 1fr"] { grid-template-columns: 1fr !important; }
+
+/* Attendance */
+html.ux-app .att-summary { display: grid !important; grid-template-columns: repeat(3, 1fr); gap: 8px !important; margin-bottom: 16px !important; padding-bottom: 14px !important; }
+html.ux-app .att-stat .num { font-size: 22px !important; white-space: nowrap; }
+html.ux-app .att-stat .lbl { font-size: 10px !important; letter-spacing: 0.05em !important; }
+html.ux-app .att-calendar { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 6px !important; }
+html.ux-app .att-cell { width: auto !important; height: 54px !important; border-radius: 12px !important; }
+
+/* Notifications */
+html.ux-app .notif-item { border-radius: 14px !important; border-left-width: 4px !important; padding: 12px 14px !important; }
+
+/* Events list (member) */
+html.ux-app #dashEventsList > div {
+  background: var(--surface); border-radius: 18px !important; padding: 14px 16px !important; margin-bottom: 10px !important;
+}
+
+/* Gallery */
+html.ux-app #dashGallery { display: grid !important; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+html.ux-app #dashGallery img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; margin: 0 !important; }
+html.ux-app #section-gallery .card { padding: 8px !important; }
+html.ux-app .gallery-admin-grid { grid-template-columns: repeat(2, 1fr) !important; gap: 8px !important; }
+
+/* Voting & feedback */
+html.ux-app .vote-option { padding: 10px 14px !important; font-size: 14px !important; }
+html.ux-app .rating-row { padding: 10px 0 !important; }
+html.ux-app .star-btn { width: 38px !important; height: 38px !important; font-size: 1.55rem !important; }
+html.ux-app .feedback-avg-card { flex-wrap: wrap; }
+
+/* Low-attendance banner sits above the tab bar */
+html.ux-ready #lowActivityBanner { bottom: var(--ux-tabs) !important; font-size: 0.86rem !important; padding: 0.9rem 1rem !important; border-radius: 18px 18px 0 0; }
+
+/* Streak card */
+html.ux-app .streak-fire-card { border-radius: var(--ux-r) !important; margin-bottom: 14px !important; }
+
+/* Admin top labels hidden in the compact header */
+html.ux-ready #adminLabel { display: none !important; }
+
+/* ═══════════════ Member: progress home ═══════════════ */
+html.ux-ready #section-progress.active { display: flex !important; flex-direction: column; }
+html.ux-ready #section-progress > .section-title,
+html.ux-ready #section-progress > .section-sub { display: none !important; }
+#section-progress > .ux-hero { order: -3; }
+#section-progress > .stats-cards { order: -2; }
+#section-progress > #upcomingRolesCard { order: -1; }
+
+.ux-hero {
+  border-radius: 24px; padding: 18px; margin: 4px 0 14px; color: #F3EEE8; position: relative; overflow: hidden;
+  background: radial-gradient(130% 120% at 100% 0%, rgba(255, 106, 38, 0.55), transparent 55%), linear-gradient(160deg, #2A1B12, #140F0B 70%);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+}
+.ux-hero::after { content: ''; position: absolute; right: -60px; bottom: -80px; width: 220px; height: 220px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.07); }
+.ux-hero-top { display: flex; align-items: center; gap: 12px; }
+.ux-hero-avatar { width: 46px !important; height: 46px !important; font-size: 1rem !important; box-shadow: 0 0 0 2px rgba(255,255,255,0.15); }
+.ux-hero-hello small { display: block; font-size: 13px; color: rgba(243, 238, 232, 0.7); font-weight: 600; }
+.ux-hero-name { display: block; font-family: var(--font-display); font-size: 26px; font-weight: 900; line-height: 1.1; }
+.ux-hero-main { display: flex; align-items: center; gap: 18px; margin-top: 18px; position: relative; z-index: 1; }
+.ux-ring { --p: 0; position: relative; width: 112px; height: 112px; flex-shrink: 0; }
+.ux-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ux-ring circle { fill: none; stroke-width: 10; }
+.ux-ring-bg { stroke: rgba(255, 255, 255, 0.1); }
+.ux-ring-fg { stroke: #FF6A26; stroke-linecap: round; stroke-dasharray: 314.16; stroke-dashoffset: calc(314.16 - 314.16 * var(--p) / 100); transition: stroke-dashoffset 1s var(--ux-ease); }
+.ux-ring-txt { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.ux-ring-txt b { font-family: var(--font-display); font-size: 27px; font-weight: 900; line-height: 1; }
+.ux-ring-txt small { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(243, 238, 232, 0.6); margin-top: 3px; }
+.ux-hero-meta { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.ux-hero-meta small { font-size: 11px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: #FFB48F; }
+.ux-hero-project { font-family: var(--font-display); font-size: 30px; font-weight: 900; line-height: 1.1; margin: 2px 0 2px; }
+.ux-hero-count { font-size: 13.5px; color: rgba(243, 238, 232, 0.75); font-weight: 600; }
+.ux-hero-link { margin-top: 10px; background: rgba(255, 255, 255, 0.12); border: 0; color: #fff; font-family: var(--font-body); font-weight: 700; font-size: 13px; padding: 8px 14px; border-radius: 999px; cursor: pointer; }
+
+/* Upcoming roster: compact two-column chips, my roles highlighted */
+html.ux-app #upcomingRolesCard { padding: 16px 14px !important; }
+html.ux-app #upcomingRolesCard h3 { font-size: 15px !important; }
+html.ux-app #upcomingRolesContainer > div:first-child { padding: 10px 12px !important; margin-bottom: 10px !important; border-radius: 12px !important; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list { grid-template-columns: 1fr 1fr !important; gap: 6px !important; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div {
+  flex-direction: column !important; align-items: flex-start !important; justify-content: center !important; gap: 1px;
+  padding: 8px 10px !important; border-radius: 12px !important; min-width: 0;
+}
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div > span:first-child { font-size: 9.5px !important; color: var(--orange) !important; letter-spacing: 0.06em; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div > span:last-child { font-size: 13.5px; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div.ux-mine { background: var(--orange) !important; border-color: var(--orange) !important; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div.ux-mine > span,
+html.ux-app #upcomingRolesContainer > .ux-roster-list > div.ux-mine > span:first-child { color: #fff !important; }
+html.ux-app #upcomingRolesContainer > .ux-roster-list.ux-collapsed > div:nth-child(n+7):not(.ux-mine) { display: none !important; }
+.ux-more-btn { display: block; width: 100%; margin-top: 10px; background: none; border: 1.5px solid var(--border-strong); color: var(--text); border-radius: 999px; padding: 10px; font-family: var(--font-body); font-weight: 700; font-size: 13.5px; cursor: pointer; }
+
+/* ═══════════════ Member: leaderboard ═══════════════ */
+.ux-rank-me { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 18px; margin-bottom: 14px; background: color-mix(in srgb, var(--orange) 13%, var(--surface)); color: var(--text); font-size: 14.5px; }
+.ux-rank-me .ux-ic { color: var(--orange); width: 26px; height: 26px; }
+.ux-rank-me b { color: var(--orange); }
+.ux-podium { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: end; gap: 8px; margin: 8px 0 14px; }
+.ux-pod { text-align: center; display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.ux-pod-av { position: relative; width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; font-family: var(--font-display); font-weight: 900; font-size: 20px; color: #fff; background: #8A7F75; margin-bottom: 6px; }
+.ux-pod-av i { position: absolute; bottom: -6px; left: 50%; transform: translateX(-50%); width: 22px; height: 22px; border-radius: 50%; font-style: normal; font-size: 12px; font-weight: 900; display: grid; place-items: center; background: var(--surface); color: var(--text); box-shadow: 0 0 0 2px var(--bg); font-family: var(--font-body); }
+.ux-pod-1 .ux-pod-av { width: 70px; height: 70px; font-size: 24px; background: linear-gradient(135deg, #FFC94D, #F29A12); box-shadow: 0 0 0 3px rgba(255, 201, 77, 0.35); }
+.ux-pod-2 .ux-pod-av { background: linear-gradient(135deg, #D9DEE4, #9AA3AD); }
+.ux-pod-3 .ux-pod-av { background: linear-gradient(135deg, #E3A57A, #B5652F); }
+.ux-pod b { font-size: 14px; font-weight: 800; color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.ux-pod small { font-size: 12px; color: var(--text-mid); font-weight: 700; }
+.ux-pod-block { width: 100%; margin-top: 8px; border-radius: 14px 14px 4px 4px; background: var(--surface2); }
+.ux-pod-1 .ux-pod-block { height: 64px; background: color-mix(in srgb, #FFC94D 22%, var(--surface2)); }
+.ux-pod-2 .ux-pod-block { height: 44px; }
+.ux-pod-3 .ux-pod-block { height: 30px; }
+.ux-pod.ux-me b { color: var(--orange); }
+.ux-rank-list { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; }
+.ux-rank-list:empty { display: none; }
+.ux-rank-row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; }
+.ux-rank-row + .ux-rank-row { border-top: 1px solid var(--border); }
+.ux-rank-row.ux-me { background: color-mix(in srgb, var(--orange) 12%, var(--surface)); }
+.ux-rank-n { width: 24px; text-align: center; font-weight: 800; color: var(--text-light); font-size: 14px; }
+.ux-rank-av { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--surface3); color: var(--text); font-weight: 800; font-size: 13px; flex-shrink: 0; }
+.ux-rank-name { flex: 1; min-width: 0; font-weight: 700; font-size: 14.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ux-rank-name em { font-style: normal; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #fff; background: var(--orange); border-radius: 999px; padding: 2px 7px; margin-left: 4px; vertical-align: 2px; }
+.ux-rank-name small { display: block; font-size: 12px; color: var(--text-light); font-weight: 600; }
+.ux-rank-pts { font-family: var(--font-display); font-size: 19px; font-weight: 900; color: var(--orange); text-align: right; }
+.ux-rank-pts small { display: block; font-family: var(--font-body); font-size: 10px; font-weight: 700; color: var(--text-light); text-transform: uppercase; letter-spacing: 0.06em; margin-top: -2px; }
+.ux-rank-toggle { display: block; width: 100%; margin: 14px 0; background: none; border: 1.5px solid var(--border-strong); color: var(--text); border-radius: 999px; padding: 12px; font-family: var(--font-body); font-weight: 700; font-size: 14px; cursor: pointer; }
+html.ux-app .ux-rank-table { display: none; }
+html.ux-app .ux-rank-table.ux-open { display: block; }
+
+/* ═══════════════ Member: live chat fills the screen ═══════════════ */
+html.ux-ready[data-ux-section="chat"] .main-content { padding-bottom: calc(var(--ux-tabs) + 8px) !important; }
+html.ux-ready[data-ux-section="chat"] #section-chat > .section-title,
+html.ux-ready[data-ux-section="chat"] #section-chat > .section-sub { display: none !important; }
+html.ux-ready #section-chat .ux-tip { margin-bottom: 8px !important; }
+html.ux-ready #section-chat > .card { margin: 0 -16px !important; border-radius: 0 !important; border-left: 0 !important; border-right: 0 !important; }
+html.ux-ready #section-chat .chat-messages {
+  min-height: 0 !important; max-height: none !important;
+  height: calc(100vh - var(--ux-bar) - var(--ux-tabs) - 140px) !important;
+  padding: 12px 12px 18px !important;
+}
+html.ux-app #chatInput { min-height: 44px !important; font-size: 16px !important; border-radius: 22px !important; }
+html.ux-app .chat-input-row { gap: 6px !important; padding: 8px 10px !important; align-items: flex-end !important; }
+html.ux-app #chatSendBtn { min-height: 44px; width: 44px; padding: 0 !important; border-radius: 50% !important; }
+
+/* ═══════════════ Light theme tweaks ═══════════════ */
+html.ux-app[data-theme="light"] .ux-tabs, html.ux-app[data-theme="light"] .ux-bar { background: var(--bg); }
+html.ux-app[data-theme="light"] .ux-tile { background: var(--surface2); }
+
+@media (prefers-reduced-motion: reduce) {
+  html.ux-app *, html.ux-app *::before, html.ux-app *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
