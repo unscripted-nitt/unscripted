@@ -27,6 +27,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -47,23 +48,31 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.ServiceWorkerClientCompat;
+import androidx.webkit.ServiceWorkerControllerCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The whole app is one full-screen WebView showing the live Unscripted website.
@@ -76,9 +85,58 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends AppCompatActivity {
 
-    /** The page the app opens. */
-    private static final String HOME_URL = "https://unscripted-website.vercel.app/";
+    /**
+     * The page the app opens. "app-launch" tells the app's own start screen
+     * that the app was just opened, so a signed-in member goes straight to
+     * their dashboard.
+     */
+    private static final String HOME_URL = "https://unscripted-website.vercel.app/?app-launch=1";
     private static final String SITE_ORIGIN = "https://unscripted-website.vercel.app";
+    private static final String SITE_HOST = "unscripted-website.vercel.app";
+
+    /**
+     * The website's public pages are replaced by the app's own screens
+     * (app/src/main/assets/app). They are served at the website's address so
+     * they share the website's login. Dashboards still come from the website.
+     */
+    private static final Set<String> SHELL_PAGES = new HashSet<>(Arrays.asList(
+            "/", "/index.html",
+            "/pages/login.html", "/pages/login",
+            "/pages/members.html", "/pages/members",
+            "/pages/videos.html", "/pages/videos"
+    ));
+    private static final String SHELL_ASSET_PREFIX = "/app/";
+
+    private static final Map<String, String> MIME = new HashMap<>();
+    static {
+        MIME.put("html", "text/html");
+        MIME.put("js", "text/javascript");
+        MIME.put("css", "text/css");
+        MIME.put("json", "application/json");
+        MIME.put("png", "image/png");
+        MIME.put("jpg", "image/jpeg");
+        MIME.put("webp", "image/webp");
+        MIME.put("svg", "image/svg+xml");
+        MIME.put("woff2", "font/woff2");
+    }
+
+    /** Tells the app the page's background colour, so the status bar area matches it (light or dark theme). */
+    private static final String BAR_HOOK_JS =
+            "(function(){\n" +
+            "  if (window.__unscriptedBar || !window.UnscriptedApp) return;\n" +
+            "  window.__unscriptedBar = true;\n" +
+            "  function report(){\n" +
+            "    try {\n" +
+            "      var c = document.body ? getComputedStyle(document.body).backgroundColor : '';\n" +
+            "      if (!c || c === 'transparent' || /rgba\\(0, 0, 0, 0\\)/.test(c)) c = getComputedStyle(document.documentElement).backgroundColor;\n" +
+            "      window.UnscriptedApp.postMessage(JSON.stringify({type:'bar', color:c}));\n" +
+            "    } catch (e) {}\n" +
+            "  }\n" +
+            "  function later(){ setTimeout(report, 60); setTimeout(report, 400); }\n" +
+            "  document.addEventListener('DOMContentLoaded', later);\n" +
+            "  window.addEventListener('load', later);\n" +
+            "  new MutationObserver(later).observe(document, {attributes:true, subtree:true, attributeFilter:['data-theme']});\n" +
+            "})();";
 
     /** Pages on these hosts stay inside the app; every other link opens in its own app or the browser. */
     private static final Set<String> APP_HOSTS = new HashSet<>(Arrays.asList(
@@ -127,6 +185,8 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private FrameLayout root;
     private boolean pageReady = false;
+    private boolean bridgeSupported = false;
+    private boolean clearHistoryAfterNextPage = false;
     private String failedUrl = null;
     private boolean showingOffline = false;
 
@@ -152,9 +212,11 @@ public class MainActivity extends AppCompatActivity {
         SplashScreen splash = SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
 
-        // Keep the logo on screen until the first page has loaded (at most 5 s).
+        // Keep the logo on screen until the first screen is ready (at most 6 s).
+        // For a signed-in member that is their dashboard, so they never see a
+        // flash of the start screen.
         final long start = SystemClock.uptimeMillis();
-        splash.setKeepOnScreenCondition(() -> !pageReady && SystemClock.uptimeMillis() - start < 5000);
+        splash.setKeepOnScreenCondition(() -> !pageReady && SystemClock.uptimeMillis() - start < 6000);
 
         registerLaunchers();
         buildLayout();
@@ -214,6 +276,7 @@ public class MainActivity extends AppCompatActivity {
         // embedded YouTube players or other sites can't use them.
         Set<String> origins = Collections.singleton(SITE_ORIGIN);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            bridgeSupported = true;
             WebViewCompat.addWebMessageListener(webView, "UnscriptedApp", origins,
                     (view, message, sourceOrigin, isMainFrame, reply) -> {
                         if (isMainFrame && message.getData() != null) onPageMessage(message.getData());
@@ -221,6 +284,19 @@ public class MainActivity extends AppCompatActivity {
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(webView, DOWNLOAD_HOOK_JS, origins);
+            WebViewCompat.addDocumentStartJavaScript(webView, BAR_HOOK_JS, origins);
+        }
+
+        // The website registers a service worker; requests it makes must get
+        // the app's screens too, or it would fetch the website's own pages.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)
+                && WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(new ServiceWorkerClientCompat() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(@NonNull WebResourceRequest request) {
+                    return interceptShell(request);
+                }
+            });
         }
 
         webView.setWebViewClient(new WebViewClient() {
@@ -231,13 +307,30 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return interceptShell(request);
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (url != null && url.startsWith("http")) showingOffline = false;
             }
 
             @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                // After signing in, the dashboard becomes the first page, so
+                // back closes the app instead of returning to the sign-in screen.
+                if (clearHistoryAfterNextPage && !isShellUrl(url)) {
+                    clearHistoryAfterNextPage = false;
+                    view.clearHistory();
+                }
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                pageReady = true;
+                // The app's start screen says when it is ready itself (it may
+                // be about to open the dashboard instead).
+                if (!bridgeSupported || !isShellUrl(url)) pageReady = true;
                 CookieManager.getInstance().flush();
             }
 
@@ -262,6 +355,79 @@ public class MainActivity extends AppCompatActivity {
             }
             // blob: and data: files are handled by DOWNLOAD_HOOK_JS.
         });
+    }
+
+    // ------------------------------------------------------ app screens
+
+    private static boolean isShellUrl(String url) {
+        if (url == null) return false;
+        Uri u = Uri.parse(url);
+        if (!"https".equals(u.getScheme()) || !SITE_HOST.equals(u.getHost())) return false;
+        String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
+        return SHELL_PAGES.contains(path) || path.startsWith(SHELL_ASSET_PREFIX);
+    }
+
+    /**
+     * Serves the app's own screens (from app/src/main/assets/app) in place of
+     * the website's public pages. Runs on a background thread.
+     */
+    private WebResourceResponse interceptShell(WebResourceRequest request) {
+        if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+        Uri u = request.getUrl();
+        if (!"https".equals(u.getScheme()) || !SITE_HOST.equals(u.getHost())) return null;
+        String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
+
+        String asset;
+        if (SHELL_PAGES.contains(path)) {
+            asset = "app/index.html";
+        } else if (path.startsWith(SHELL_ASSET_PREFIX)) {
+            String rel = path.substring(SHELL_ASSET_PREFIX.length());
+            if (rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) return notFound();
+            asset = "app/" + rel;
+        } else {
+            return null;
+        }
+
+        String ext = asset.substring(asset.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        String mime = MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
+        boolean text = mime.startsWith("text/") || mime.equals("application/json") || mime.equals("image/svg+xml");
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-cache");
+        try {
+            InputStream in = getAssets().open(asset);
+            return new WebResourceResponse(mime, text ? "utf-8" : null, 200, "OK", headers, in);
+        } catch (IOException e) {
+            return notFound();
+        }
+    }
+
+    private static WebResourceResponse notFound() {
+        return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
+                new HashMap<>(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    private static final Pattern RGB = Pattern.compile("rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*(?:,\\s*([\\d.]+)\\s*)?\\)");
+
+    /** Colours the status/navigation bar area like the page, with readable icons. */
+    private void applyBarColor(String css) {
+        if (css == null || fullscreenView != null) return;
+        Matcher m = RGB.matcher(css);
+        if (!m.find()) return;
+        try {
+            if (m.group(4) != null && Float.parseFloat(m.group(4)) < 0.5f) return;
+            int r = Math.min(255, Integer.parseInt(m.group(1)));
+            int g = Math.min(255, Integer.parseInt(m.group(2)));
+            int b = Math.min(255, Integer.parseInt(m.group(3)));
+            int color = Color.rgb(r, g, b);
+            root.setBackgroundColor(color);
+            boolean lightPage = (0.299 * r + 0.587 * g + 0.114 * b) > 150;
+            WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            c.setAppearanceLightStatusBars(lightPage);
+            c.setAppearanceLightNavigationBars(lightPage);
+            if (Build.VERSION.SDK_INT < 35) getWindow().setNavigationBarColor(color);
+        } catch (NumberFormatException ignored) {
+            // Not a colour we understand; keep the current one.
+        }
     }
 
     /**
@@ -521,7 +687,15 @@ public class MainActivity extends AppCompatActivity {
         try {
             JSONObject msg = new JSONObject(json);
             String type = msg.optString("type");
-            if (type.equals("downloadError")) {
+            if (type.equals("ready")) {
+                pageReady = true;
+            } else if (type.equals("resetHistory")) {
+                webView.clearHistory();
+            } else if (type.equals("clearHistoryAfterNextPage")) {
+                clearHistoryAfterNextPage = true;
+            } else if (type.equals("bar")) {
+                applyBarColor(msg.optString("color"));
+            } else if (type.equals("downloadError")) {
                 toast("Couldn't save the file.");
             } else if (type.equals("download")) {
                 String name = safeFileName(msg.optString("name", "download"));

@@ -108,9 +108,27 @@ Screen**. It then opens from its own icon, like an app.
   page
 - An offline screen with a "Try again" button when there's no internet
 
+## The app's own screens
+
+Before login, the app shows its own phone-designed screens instead of the
+website's public pages: Home, Events, Speeches, Team, Gallery and Sign in.
+They live in `app/src/main/assets/app/` (`index.html`, `app.css`, `app.js`,
+`auth.js`). They read the same live Firebase data as the website, so new
+events, speeches, members and photos appear without rebuilding the app.
+
+- **Login once:** after the first sign-in, opening the app goes straight to
+  the dashboard (My Progress). If you signed in with the **Admin** tab, the
+  app opens the admin portal instead. Logging out brings back the app's
+  sign-in screen.
+- **Dashboards are unchanged:** they still come from the live website.
+- **Editing the screens:** change the files in `assets/app/` and push. GitHub
+  builds a new APK. Text like the About section and the stats (50+ members
+  and so on) is in `index.html`.
+
 ## Updating
 
-- **Website changes:** nothing to do. The app always shows the live site.
+- **Website changes:** nothing to do for the dashboards. The app always shows the live site.
+  The pre-login screens are the app's own; to change those, edit `app/src/main/assets/app/`.
 - **App changes** (icon, name, behaviour): edit the files in `android-app/`
   and push. GitHub builds a new APK. Share it, and people install it over the
   old one; their login stays.
