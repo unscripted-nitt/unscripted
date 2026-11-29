@@ -653,7 +653,7 @@
       if (sess.closed) { A.Voice.stop(); A.Face.stop(); return; }
       if (!ok) {
         A.Face.stop(); sess.camera = false;
-        const e2 = screen(`<div class="ga-center">${echo('sad')}<h2>I can't hear you</h2><p>${A.Voice.error === 'denied' ? 'Allow the microphone for Unscripted to play. You can turn it on in your phone\'s app settings.' : 'The microphone isn\'t available right now. Close other apps using it and try again.'}</p>
+        const e2 = screen(`<div class="ga-center">${echo('sad')}<h2>I can't hear you</h2><p>${A.Voice.error === 'denied' ? 'Allow the microphone for Unscripted to play. You can turn it on in your phone\'s app settings.' : 'The microphone isn\'t available right now. Close other apps using it and try again.'}</p>${A.Voice.detail ? `<p style="opacity:.5;font-size:12px;margin-top:8px">${esc(A.Voice.detail)}</p>` : ''}
           <div style="width:100%;max-width:320px;margin-top:22px"><button class="ga-btn" data-retry>Try again</button><button class="ga-btn ghost" data-x>Back</button></div></div>`);
         $('.ga-echo', e2).style.cssText = 'width:120px;height:140px';
         $('[data-retry]', e2).addEventListener('click', () => startGame(sess));

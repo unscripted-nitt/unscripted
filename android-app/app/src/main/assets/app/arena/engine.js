@@ -181,44 +181,75 @@
         const r = await A.call('arenaMic', {}, 0);
         if (!r || !r.granted) { this.error = 'denied'; return false; }
       }
-      try {
-        this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
-        });
-      } catch (e) {
-        this.error = e && e.name === 'NotAllowedError' ? 'denied' : 'unavailable';
+      this.detail = '';
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        this.error = 'unavailable'; this.detail = 'no mediaDevices'; return false;
+      }
+      // Ask for the tuned settings first, then plain audio (some phones refuse the extras).
+      const tries = [
+        { audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false } },
+        { audio: true },
+      ];
+      let lastErr = null;
+      for (const c of tries) {
+        try { this.stream = await navigator.mediaDevices.getUserMedia(c); break; } catch (e) {
+          lastErr = e;
+          if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break;
+          await A.sleep(250);
+        }
+      }
+      if (!this.stream) {
+        this.error = lastErr && lastErr.name === 'NotAllowedError' ? 'denied' : 'unavailable';
+        this.detail = 'mic: ' + (lastErr ? (lastErr.name + ' ' + (lastErr.message || '')) : '?');
         return false;
       }
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
-        this.ac = new AC({ latencyHint: 'playback' });
-        // Loaded through a blob URL: works the same whether the file comes from
-        // the APK, an update or the test harness.
-        if (!Voice.workletUrl) {
-          const src = await (await fetch('/app/arena/voice-worklet.js')).text();
-          Voice.workletUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
-        }
-        await this.ac.audioWorklet.addModule(Voice.workletUrl);
+        try { this.ac = new AC({ latencyHint: 'playback' }); } catch (_) { this.ac = new AC(); }
+        if (this.ac.state === 'suspended') { try { await this.ac.resume(); } catch (_) { /* resumes on tap */ } }
         const src = this.ac.createMediaStreamSource(this.stream);
-        this.node = new AudioWorkletNode(this.ac, 'unscripted-voice', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-        const mute = this.ac.createGain();
-        mute.gain.value = 0;
-        src.connect(this.node).connect(mute).connect(this.ac.destination);
+        const code = await (await fetch('/app/arena/voice-worklet.js')).text();
         this.analyzer = new window.VoiceAnalyzer();
         this.analyzer.onEvent = (e) => this.eventFns.forEach((fn) => fn(e));
-        this.node.port.onmessage = (e) => {
-          const a = e.data;
+        const onFrames = (a) => {
           for (let i = 0; i + 7 <= a.length; i += 7) {
             const live = this.analyzer.push(a.subarray(i, i + 7));
             if (!this.analyzer.cal) this.frameFns.forEach((fn) => fn(live));
           }
         };
-        if (this.ac.state === 'suspended') await this.ac.resume();
+        const mute = this.ac.createGain();
+        mute.gain.value = 0;
+        let worklet = false;
+        if (this.ac.audioWorklet && window.AudioWorkletNode) {
+          try {
+            if (!Voice.workletUrl) Voice.workletUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+            await this.ac.audioWorklet.addModule(Voice.workletUrl);
+            this.node = new AudioWorkletNode(this.ac, 'unscripted-voice', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+            this.node.port.onmessage = (e) => onFrames(e.data);
+            worklet = true;
+          } catch (e) {
+            console.warn('worklet failed, using fallback', e);
+            this.detail = 'worklet: ' + (e && e.name);
+          }
+        }
+        if (!worklet) {
+          // Fallback for phones whose WebView can't run audio worklets.
+          const DSP = new Function(code + '\n;return VoiceDSP;')();
+          const dsp = new DSP(this.ac.sampleRate);
+          this.node = this.ac.createScriptProcessor(2048, 1, 1);
+          this.node.onaudioprocess = (ev) => {
+            const out = [];
+            dsp.push(ev.inputBuffer.getChannelData(0), (f) => { for (let k = 0; k < 7; k++) out.push(f[k]); });
+            if (out.length) onFrames(Float32Array.from(out));
+          };
+        }
+        src.connect(this.node).connect(mute).connect(this.ac.destination);
         this.on = true;
         return true;
       } catch (e) {
         console.warn('voice start failed', e);
         this.error = 'unavailable';
+        this.detail = 'audio: ' + (e && (e.name + ' ' + (e.message || '')));
         this.stop();
         return false;
       }
