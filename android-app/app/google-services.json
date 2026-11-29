@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "519266456785",
+    "project_id": "unscripted-website",
+    "storage_bucket": "unscripted-website.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:519266456785:android:3dd0bb93ea97619447a1f0",
+        "android_client_info": {
+          "package_name": "com.unscriptednitt.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCPl2bPRD8lg-Rt4qgXw7IStbb1dmpPY-M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
