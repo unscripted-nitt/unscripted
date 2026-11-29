@@ -125,13 +125,36 @@ events, speeches, members and photos appear without rebuilding the app.
   builds a new APK. Text like the About section and the stats (50+ members
   and so on) is in `index.html`.
 
-## Updating
+## Updating (it's automatic)
 
-- **Website changes:** nothing to do for the dashboards. The app always shows the live site.
-  The pre-login screens are the app's own; to change those, edit `app/src/main/assets/app/`.
-- **App changes** (icon, name, behaviour): edit the files in `android-app/`
-  and push. GitHub builds a new APK. Share it, and people install it over the
-  old one; their login stays.
+You don't need to send people a new APK for normal changes.
+
+| What changed | What reaches phones | What you do |
+|---|---|---|
+| Website or dashboards | Next time the app opens | Deploy the website as usual |
+| Events, speeches, members, photos | Straight away (live from Firebase) | Nothing |
+| The app's own screens (`app/src/main/assets/app/`) | Downloaded in the background, used the next time the app opens | Edit the files and push to `main`. No APK build is triggered |
+| The app itself (icon, name, other files in `android-app/`) | People see **"Update available"** and tap **Update** | Push. GitHub builds a new release |
+
+How the automatic updates work:
+
+- **Screens:** the app checks the screen files in this repository
+  (`raw.githubusercontent.com`) and downloads only the ones that changed. If
+  a downloaded version fails to start, the app goes back to the copy built
+  into the APK and skips that version. Changes can take up to about 5
+  minutes to reach GitHub's servers.
+- **App updates:** at most every 6 hours the app looks at the newest GitHub
+  release. If it's newer, it offers to update. **Later** asks again the next
+  day. The first time, Android asks to "Allow from this source" for
+  Unscripted. After that, each update is one tap on Android's **Update**
+  button. Android always shows that confirmation for apps from outside the
+  Play Store.
+- **Requirements:** both rely on this repository staying **public**. If it's
+  made private, the app keeps working with what it has, but stops updating.
+- **New screen files:** the screens update only the files listed in
+  `ShellUpdater.java` (`index.html`, `app.css`, `app.js`, `auth.js` and the
+  three images). A brand-new image or script needs an app update, or you can
+  link to it by its full web address.
 
 ## Common changes
 

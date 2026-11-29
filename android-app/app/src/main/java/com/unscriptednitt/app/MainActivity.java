@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -17,6 +18,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
@@ -33,6 +35,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -42,6 +47,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
@@ -56,6 +62,7 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -106,6 +113,16 @@ public class MainActivity extends AppCompatActivity {
             "/pages/videos.html", "/pages/videos"
     ));
     private static final String SHELL_ASSET_PREFIX = "/app/";
+
+    // Automatic updates. The repository must stay public for these to work;
+    // if it can't be reached the app simply keeps what it has.
+    private static final String REPO = "unscripted-nitt/unscripted";
+    /** Where updated screen files are downloaded from (the same files built into the APK). */
+    private static final String SHELL_UPDATE_URL =
+            "https://raw.githubusercontent.com/" + REPO + "/main/android-app/app/src/main/assets/app/";
+    private static final String RELEASES_LATEST_URL = "https://github.com/" + REPO + "/releases/latest";
+    private static final String RELEASE_APK_URL = "https://github.com/" + REPO + "/releases/download/app-v1.0.%d/Unscripted.apk";
+    private static final long HOUR_MS = 60L * 60 * 1000;
 
     private static final Map<String, String> MIME = new HashMap<>();
     static {
@@ -193,6 +210,14 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> fileCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
     private ActivityResultLauncher<String> storagePermissionLauncher;
+    private ActivityResultLauncher<Intent> installPermissionLauncher;
+
+    private ShellUpdater shellUpdater;
+    private final AppUpdater appUpdater = new AppUpdater(RELEASES_LATEST_URL, RELEASE_APK_URL);
+    private int pageLoadToken = 0;
+    private boolean shellSignalSeen = false;
+    private boolean updateChecksStarted = false;
+    private int pendingUpdateBuild = -1;
     private PendingDownload pendingDownload;
 
     private View fullscreenView;
@@ -218,6 +243,7 @@ public class MainActivity extends AppCompatActivity {
         final long start = SystemClock.uptimeMillis();
         splash.setKeepOnScreenCondition(() -> !pageReady && SystemClock.uptimeMillis() - start < 6000);
 
+        setUpShellUpdater();
         registerLaunchers();
         buildLayout();
         configureWebView();
@@ -226,6 +252,7 @@ public class MainActivity extends AppCompatActivity {
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(HOME_URL);
         }
+        main.postDelayed(this::startUpdateChecks, 5000);
     }
 
     // ---------------------------------------------------------------- layout
@@ -314,6 +341,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (url != null && url.startsWith("http")) showingOffline = false;
+                watchShellLoad(url);
             }
 
             @Override
@@ -394,7 +422,8 @@ public class MainActivity extends AppCompatActivity {
         Map<String, String> headers = new HashMap<>();
         headers.put("Cache-Control", "no-cache");
         try {
-            InputStream in = getAssets().open(asset);
+            File updated = shellUpdater != null ? shellUpdater.fileFor(asset.substring("app/".length())) : null;
+            InputStream in = updated != null ? new FileInputStream(updated) : getAssets().open(asset);
             return new WebResourceResponse(mime, text ? "utf-8" : null, 200, "OK", headers, in);
         } catch (IOException e) {
             return notFound();
@@ -671,6 +700,13 @@ public class MainActivity extends AppCompatActivity {
                     fileCallback = null;
                 });
 
+        installPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(), result -> {
+                    int build = pendingUpdateBuild;
+                    pendingUpdateBuild = -1;
+                    if (build > 0 && canInstallUpdates()) downloadAndInstall(build);
+                });
+
         storagePermissionLauncher = registerForActivityResult(
                 new ActivityResultContracts.RequestPermission(), granted -> {
                     PendingDownload p = pendingDownload;
@@ -689,10 +725,12 @@ public class MainActivity extends AppCompatActivity {
             String type = msg.optString("type");
             if (type.equals("ready")) {
                 pageReady = true;
+                shellSignalSeen = true;
             } else if (type.equals("resetHistory")) {
                 webView.clearHistory();
             } else if (type.equals("clearHistoryAfterNextPage")) {
                 clearHistoryAfterNextPage = true;
+                shellSignalSeen = true;
             } else if (type.equals("bar")) {
                 applyBarColor(msg.optString("color"));
             } else if (type.equals("downloadError")) {
@@ -826,6 +864,150 @@ public class MainActivity extends AppCompatActivity {
             webView.destroy();
         }
         super.onDestroy();
+    }
+
+    // ------------------------------------------------------------ updates
+
+    private void setUpShellUpdater() {
+        File dir = new File(getFilesDir(), "shell");
+        // A freshly installed APK already contains the newest screens, so
+        // drop any copy downloaded for an older version of the app.
+        SharedPreferences prefs = getSharedPreferences("shell-updates", MODE_PRIVATE);
+        if (prefs.getInt("forBuild", -1) != BuildConfig.VERSION_CODE) {
+            ShellUpdater.deleteRecursive(dir);
+            prefs.edit().putInt("forBuild", BuildConfig.VERSION_CODE).apply();
+        }
+        shellUpdater = new ShellUpdater(dir, SHELL_UPDATE_URL);
+        shellUpdater.applyPendingUpdate();
+    }
+
+    /**
+     * If downloaded screens fail to start (no sign of life within 12 s), stop
+     * using them, remember that version as broken and reload with the copy
+     * built into the APK.
+     */
+    private void watchShellLoad(String url) {
+        final int token = ++pageLoadToken;
+        if (!isShellUrl(url)) return;
+        shellSignalSeen = false;
+        if (!bridgeSupported || !shellUpdater.isActive()) return;
+        main.postDelayed(() -> {
+            if (token != pageLoadToken || shellSignalSeen || !shellUpdater.isActive()) return;
+            shellUpdater.deactivate();
+            io.execute(shellUpdater::discardCurrent);
+            webView.loadUrl(HOME_URL);
+        }, 12000);
+    }
+
+    /** Runs once per launch, after the first screen is showing. */
+    private void startUpdateChecks() {
+        if (updateChecksStarted || isFinishing()) return;
+        if (!pageReady) { main.postDelayed(this::startUpdateChecks, 2000); return; }
+        updateChecksStarted = true;
+        // Without the page bridge the app can't tell if new screens work, so it
+        // only uses the built-in ones.
+        if (bridgeSupported) io.execute(shellUpdater::checkForUpdate);
+        checkForAppUpdate();
+    }
+
+    private void checkForAppUpdate() {
+        final SharedPreferences prefs = getSharedPreferences("app-updates", MODE_PRIVATE);
+        final long now = System.currentTimeMillis();
+        if (now - prefs.getLong("lastCheck", 0) < 6 * HOUR_MS) return;
+        if (now < prefs.getLong("snoozeUntil", 0)) return;
+        prefs.edit().putLong("lastCheck", now).apply();
+        io.execute(() -> {
+            int latest = appUpdater.latestBuild();
+            if (latest > BuildConfig.VERSION_CODE) main.post(() -> offerAppUpdate(latest));
+        });
+    }
+
+    private void offerAppUpdate(int build) {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Update available")
+                .setMessage("A new version of the Unscripted app is ready. It takes a few seconds and you'll stay signed in.")
+                .setPositiveButton("Update", (d, w) -> startAppUpdate(build))
+                .setNegativeButton("Later", (d, w) -> getSharedPreferences("app-updates", MODE_PRIVATE).edit()
+                        .putLong("snoozeUntil", System.currentTimeMillis() + 24 * HOUR_MS).apply())
+                .show();
+    }
+
+    private boolean canInstallUpdates() {
+        return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void startAppUpdate(int build) {
+        if (canInstallUpdates()) { downloadAndInstall(build); return; }
+        // Android 8+: the user allows this app to install its own updates, once.
+        new AlertDialog.Builder(this)
+                .setTitle("Allow updates")
+                .setMessage("Android needs your permission for Unscripted to install its own updates. "
+                        + "On the next screen, turn on \"Allow from this source\", then come back.")
+                .setPositiveButton("Continue", (d, w) -> {
+                    pendingUpdateBuild = build;
+                    try {
+                        installPermissionLauncher.launch(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (ActivityNotFoundException e) {
+                        pendingUpdateBuild = -1;
+                        toast("Couldn't open settings. Download the new APK from GitHub instead.");
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
+    }
+
+    private void downloadAndInstall(int build) {
+        int pad = (int) (22 * getResources().getDisplayMetrics().density);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setMax(100);
+        final TextView label = new TextView(this);
+        label.setText("Starting download…");
+        label.setPadding(0, pad / 3, 0, 0);
+        box.addView(bar);
+        box.addView(label);
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Downloading update")
+                .setView(box)
+                .setCancelable(false)
+                .show();
+
+        final File dir = new File(getCacheDir(), "updates");
+        new Thread(() -> {
+            try {
+                File apk = appUpdater.download(build, dir, percent -> main.post(() -> {
+                    bar.setIndeterminate(false);
+                    bar.setProgress(percent);
+                    label.setText(percent + "%");
+                }));
+                main.post(() -> {
+                    if (dialog.isShowing()) dialog.dismiss();
+                    installApk(apk);
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    if (dialog.isShowing()) dialog.dismiss();
+                    toast("Couldn't download the update. Please try again later.");
+                });
+            }
+        }, "app-update").start();
+    }
+
+    private void installApk(File apk) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".updates", apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            toast("Couldn't open the installer. Download the new APK from GitHub instead.");
+        }
     }
 
     private void toast(String text) {
