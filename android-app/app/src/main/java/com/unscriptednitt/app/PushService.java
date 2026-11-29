@@ -18,10 +18,12 @@ public class PushService extends FirebaseMessagingService {
     public void onNewToken(@NonNull String token) {
         // The dashboard registers it with the member's account next time it opens.
         Store.prefs(this).edit().putString("pushToken", token).putBoolean("pushTokenSynced", false).apply();
+        PushRegistrar.registerInBackground(this, true);
     }
 
     @Override
     public void onMessageReceived(@NonNull RemoteMessage message) {
+        Store.prefs(this).edit().putLong("lastPushAt", System.currentTimeMillis()).apply();
         Map<String, String> d = message.getData();
         if (d == null || d.isEmpty()) return;
         String kind = valueOr(d.get("kind"), "club");

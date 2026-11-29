@@ -336,6 +336,14 @@ service cloud.firestore {
         && request.resource.data.token.size() < 4096;
     }
 
+    // Test notifications: the member asks the server to send one to their phones.
+    match /pushTests/{id} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt', 'delay'])
+        && (!('delay' in request.resource.data) || (request.resource.data.delay is int && request.resource.data.delay >= 0 && request.resource.data.delay <= 30));
+    }
+
     // Kudos: a short private note from one member to another.
     match /kudos/{id} {
       allow read: if isMember()

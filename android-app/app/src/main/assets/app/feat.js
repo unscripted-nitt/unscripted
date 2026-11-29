@@ -562,6 +562,7 @@
       <div class="ux-set"><span><b>Data saver</b><small>Pause photos on mobile data</small></span>
         <select data-saver><option value="auto">On mobile data</option><option value="on">Always</option><option value="off">Off</option></select></div>
       <button class="ux-btn ux-btn-ghost" type="button" data-notif>Notification settings</button>
+      <button class="ux-btn" type="button" data-test>Test notifications</button>
       <button class="ux-btn ux-btn-ghost" type="button" data-rel>Get notifications when the app is closed</button>
       <p class="ux-note">Turn notification types on or off in Android settings → Apps → Unscripted → Notifications.</p>`, { title: 'App settings' });
     $('[data-saver]', s.body).value = settings.saver;
@@ -571,6 +572,7 @@
       if (t.hasAttribute('data-saver')) { settings.saver = t.value; saveSettings(); applyDataSaver(); }
     });
     $('[data-rel]', s.body).addEventListener('click', () => { s.close(); setTimeout(() => reliabilitySheet(true), 260); });
+    $('[data-test]', s.body).addEventListener('click', () => { s.close(); setTimeout(testNotifications, 260); });
     $('[data-notif]', s.body).addEventListener('click', async () => {
       const ok = await registerPush(true);
       toast(ok ? 'Notifications are on ✅' : 'Notifications are off. Turn them on for Unscripted in Android settings.');
@@ -614,6 +616,85 @@
     $('[data-later]', s.body).addEventListener('click', () => s.close());
   }
 
+  /* ───────────────────────── notification self-test ───────────────────────── */
+  // Checks every link in the chain and says exactly which one is broken.
+
+  async function testNotifications() {
+    const s = sheet(`<div class="ux-diag"></div><div data-end></div>`, { title: 'Test notifications' });
+    const box = $('.ux-diag', s.body);
+    const row = (label) => {
+      const r = document.createElement('div'); r.className = 'ux-diag-row';
+      r.innerHTML = `<i>…</i><div><b>${esc(label)}</b><small></small></div>`;
+      box.appendChild(r);
+      return (ok, note) => { r.dataset.s = ok ? 'ok' : 'bad'; $('i', r).textContent = ok ? '✓' : '✕'; $('small', r).innerHTML = note || ''; };
+    };
+    const end = (html) => { $('[data-end]', s.body).innerHTML = html; };
+    const u = await user();
+
+    const r1 = row('App is set up for notifications');
+    let info = await call('appInfo', {}, 4000);
+    if (!info || !info.push) { r1(false, 'This APK was built <b>without google-services.json</b>. Put it at <b>android-app/app/google-services.json</b> on GitHub, wait for the new build and install that APK.'); return; }
+    r1(true);
+
+    const r2 = row('Notifications allowed on this phone');
+    if (!info.notifications) {
+      r2(false, 'Asking now…');
+      await call('push', { ask: true }, 0);
+      info = await call('appInfo', {}, 4000);
+      if (!info || !info.notifications) { r2(false, 'Notifications are off for Unscripted. Turn them on in <b>Settings → Apps → Unscripted → Notifications</b>, then test again.'); return; }
+    }
+    if (info.channelsOn === false) { r2(false, 'One of Unscripted\'s notification types is switched off. Turn all of them on in <b>Settings → Apps → Unscripted → Notifications</b>.'); return; }
+    r2(true);
+
+    const r3 = row('Phone registered with Firebase');
+    const tk = await call('push', { ask: false }, 25000);
+    if (!tk || !tk.token) { r3(false, 'Couldn\'t get a push token. Check the phone is online and has <b>Google Play services</b>, then try again.'); return; }
+    r3(true);
+
+    const r4 = row('Phone saved to your account');
+    try { localStorage.removeItem('ux-push-registered'); } catch (_) { /* ignore */ }
+    let saveErr = '';
+    try {
+      await fs.set(`deviceTokens/${u.uid}/tokens/${(await sha256(tk.token)).slice(0, 40)}`, { token: tk.token, platform: 'android', updatedAt: new Date() });
+      writeJson('ux-push-registered', { token: tk.token, uid: u.uid, at: Date.now() });
+    } catch (e) { saveErr = e.status || e.message; }
+    if (saveErr) { r4(false, saveErr === 403 ? 'The database rules don\'t allow it yet. Run <b>firebase deploy --only firestore:rules</b>.' : 'Couldn\'t save (' + esc(saveErr) + '). Check your connection.'); return; }
+    r4(true);
+
+    const r5 = row('Server sends a test notification');
+    const test = async (delay) => {
+      const id = autoId();
+      await fs.create('pushTests', id, delay ? { uid: u.uid, createdAt: new Date(), delay } : { uid: u.uid, createdAt: new Date() });
+      for (let i = 0; i < 20 + delay; i++) {
+        await sleep(1000);
+        const d = await fs.get(`pushTests/${id}`).catch(() => null);
+        if (d && d.status) return d;
+      }
+      return null;
+    };
+    let res;
+    try { res = await test(0); } catch (e) { r5(false, e.status === 403 ? 'The database rules are out of date. Run <b>firebase deploy --only firestore:rules</b>.' : 'Couldn\'t reach the server.'); return; }
+    if (!res) { r5(false, 'The server didn\'t answer. The notification functions aren\'t deployed: run <b>firebase deploy --only functions</b>.'); return; }
+    if (res.status !== 'sent') {
+      const err = (res.errors || []).join('<br>');
+      const hint = /sender|mismatch|third-party|credential|auth/i.test(err)
+        ? 'The Android app in Firebase is registered in a different project, or google-services.json is from another project. Download it again from <b>this</b> project.'
+        : res.status === 'no-devices' ? 'No phone is saved for your account.' : '';
+      r5(false, `${esc(res.status)}${hint ? '. ' + hint : ''}${err ? `<br><code>${esc(err)}</code>` : ''}`);
+      return;
+    }
+    r5(true, `Sent to ${res.success} of ${res.devices} device${res.devices === 1 ? '' : 's'}.`);
+
+    end(`<p class="ux-note">You should have just got <b>"Notifications work ✅"</b>. Now the real test: tap below, then <b>swipe the app away</b> from recent apps. A notification should arrive in 15 seconds.</p>
+      <button class="ux-btn" type="button" data-closed>Test with the app closed</button>
+      <button class="ux-btn ux-btn-ghost" type="button" data-fix>It didn't arrive when closed</button>`);
+    $('[data-closed]', s.body).addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true; e.currentTarget.textContent = 'Sending in 15 s… close the app now';
+      try { await fs.create('pushTests', autoId(), { uid: u.uid, createdAt: new Date(), delay: 15 }); } catch (_) { toast('Couldn\'t start the test.'); }
+    });
+    $('[data-fix]', s.body).addEventListener('click', () => { s.close(); setTimeout(() => reliabilitySheet(true), 260); });
+  }
+
   /* ───────────────────────── what's new ───────────────────────── */
 
   const WHATS_NEW = [
@@ -649,13 +730,15 @@
 
   const UX = {
     KIND, $, $$, esc, sleep, send, call, haptic, toast, sheet, addMore, ICON, settings, saveSettings, readJson, writeJson,
-    user, fs, autoId, club, loadClub, onClub, statsFor, leaderboard, streakFor, nextMeet, myRolesIn, meetStart, timeLabel,
+    user, fs, autoId, club, testNotifications, loadClub, onClub, statsFor, leaderboard, streakFor, nextMeet, myRolesIn, meetStart, timeLabel,
     isPast, isUpcoming, roleKind, userById, userByName, celebrate, confetti, applause, registerPush, D,
     get uid() { return me ? me.uid : ''; },
   };
   window.UX = UX;
 
   addMore({ group: 'App', label: 'App settings', icon: ICON('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'), onClick: openSettings });
+
+  addMore({ group: 'App', label: 'Test notifications', icon: ICON('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>'), onClick: () => testNotifications() });
 
   // Log out: stop this phone's notifications and forget the session first.
   ['doLogout', 'doGuestLogout'].forEach((fn) => {
@@ -698,7 +781,8 @@
 
     // Opened from a notification: go to that part of the dashboard.
     const target = new URLSearchParams(location.search).get('ux');
-    if (target) {
+    if (target === 'testpush') { history.replaceState(history.state, '', location.pathname); setTimeout(testNotifications, 800); }
+    else if (target) {
       history.replaceState(history.state, '', location.pathname);
       setTimeout(() => {
         if (window.UXTools && window.UXTools.route(target)) return;

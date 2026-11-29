@@ -89,6 +89,14 @@ final class Session {
         request("POST", FIRESTORE + "/" + collection + "?documentId=" + id, idToken(c), "application/json", body);
     }
 
+    /** Creates or updates only the given fields of a document. */
+    static void patchDoc(Context c, String path, JSONObject fields) throws IOException {
+        StringBuilder url = new StringBuilder(FIRESTORE + "/" + path + "?");
+        java.util.Iterator<String> keys = fields.keys();
+        while (keys.hasNext()) url.append("updateMask.fieldPaths=").append(URLEncoder.encode(keys.next(), "UTF-8")).append('&');
+        request("PATCH", url.toString(), idToken(c), "application/json", obj("fields", fields).toString());
+    }
+
     static String autoId() {
         String chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         SecureRandom r = new SecureRandom();

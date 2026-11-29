@@ -315,6 +315,7 @@ public class MainActivity extends AppCompatActivity {
         main.postDelayed(this::startUpdateChecks, 5000);
         Notifier.ensureChannels(this);
         ReminderWorker.schedule(this);
+        if (Session.signedIn(this) && Notifier.canNotify(this)) PushRegistrar.registerInBackground(this, false);
     }
 
     @Override
@@ -1166,12 +1167,20 @@ public class MainActivity extends AppCompatActivity {
                 if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED && msg.optBoolean("ask", false)) {
                     notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+                } else if (msg.optBoolean("ask", false) && !Notifier.canNotify(this)) {
+                    // Permission was refused before or notifications are switched off: open the app's notification settings.
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                    } catch (Exception ignored) { /* old Android */ }
+                    sendPushToken();
                 } else {
                     sendPushToken();
                 }
                 return true;
             case "session":
                 Session.save(this, msg.optString("uid"), msg.optString("name"), msg.optString("photo"), msg.optString("refreshToken"));
+                if (Notifier.canNotify(this)) PushRegistrar.registerInBackground(this, false);
                 return true;
             case "signedOut":
                 Session.clear(this);
@@ -1204,6 +1213,9 @@ public class MainActivity extends AppCompatActivity {
                     info.put("notifications", Notifier.canNotify(this));
                     info.put("brand", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT));
                     info.put("batteryOk", ignoresBatteryOptimizations());
+                    info.put("lastPushAt", Store.prefs(this).getLong("lastPushAt", 0));
+                    info.put("tokenError", Store.prefs(this).getString("tokenError", ""));
+                    info.put("channelsOn", channelsOn());
                 } catch (Exception ignored) { /* never */ }
                 reply.postMessage(info.toString());
                 return true;
@@ -1234,12 +1246,28 @@ public class MainActivity extends AppCompatActivity {
         try {
             FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
                 String token = task.isSuccessful() && task.getResult() != null ? task.getResult() : "";
-                if (!token.isEmpty()) Store.prefs(this).edit().putString("pushToken", token).apply();
+                if (!token.isEmpty()) {
+                    Store.prefs(this).edit().putString("pushToken", token).apply();
+                    if (Session.signedIn(this)) PushRegistrar.registerInBackground(this, false);
+                }
                 replyTo(reply, id, "token", token);
             });
         } catch (Exception e) {
             replyTo(reply, id, "token", "");
         }
+    }
+
+    /** False if the member switched off one of the app's notification channels. */
+    private boolean channelsOn() {
+        if (Build.VERSION.SDK_INT < 26) return true;
+        try {
+            android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+            for (String id : new String[]{Notifier.CH_CHAT, Notifier.CH_CLUB, Notifier.CH_REMIND}) {
+                android.app.NotificationChannel ch = nm.getNotificationChannel(id);
+                if (ch != null && ch.getImportance() == android.app.NotificationManager.IMPORTANCE_NONE) return false;
+            }
+        } catch (Exception ignored) { /* assume on */ }
+        return true;
     }
 
     private boolean ignoresBatteryOptimizations() {

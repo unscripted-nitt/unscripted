@@ -312,6 +312,36 @@ exports.appReminders = onSchedule({ schedule: "0 * * * *", timeZone: "Asia/Kolka
 exports._runReminders = runReminders; // for tests only
 exports._clearCache = () => { eventsCache = null; };
 
+// ── Test notification (App settings → Test notifications) ──────────────
+// The app writes pushTests/{id} {uid, createdAt, delay}; this sends a test to
+// every phone of that member and writes back exactly what happened, so the app
+// can show which step is broken.
+exports.appPushTest = onDocumentCreated("pushTests/{id}", async (event) => {
+  const t = event.data && event.data.data();
+  if (!t || !t.uid) return;
+  const ref = event.data.ref;
+  const delay = Math.max(0, Math.min(30, Number(t.delay) || 0));
+  try {
+    const targets = await tokensFor([t.uid]);
+    if (!targets.length) { await ref.set({ status: "no-devices", devices: 0 }, { merge: true }); return; }
+    if (delay) await new Promise((r) => setTimeout(r, delay * 1000));
+    const res = await admin.messaging().sendEachForMulticast({
+      tokens: targets.map((x) => x.token),
+      data: { kind: "test", title: "Notifications work ✅", body: "This is how club notifications will look.", section: "progress" },
+      notification: { title: "Notifications work ✅", body: "This is how club notifications will look." },
+      android: { priority: "high", ttl: 600000, notification: { channelId: "chat", icon: "ic_stat_unscripted", color: "#FF570E", defaultSound: true } },
+    });
+    const errors = res.responses.filter((r) => r.error).map((r) => `${r.error.code}: ${String(r.error.message || "").slice(0, 120)}`);
+    await Promise.all(res.responses.map((r, k) => {
+      const code = r.error && r.error.code;
+      return code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token" ? targets[k].ref.delete() : null;
+    }));
+    await ref.set({ status: res.successCount ? "sent" : "failed", devices: targets.length, success: res.successCount, errors }, { merge: true });
+  } catch (e) {
+    await ref.set({ status: "error", errors: [String(e && e.message || e).slice(0, 200)] }, { merge: true });
+  }
+});
+
 // ── 7. QR attendance ───────────────────────────────────────────────────
 // A member scans the admin's QR; the app writes attendanceCheckins/{eventId}_{uid}.
 // This checks the code against qrSessions/{eventId} (admin-only) and, if it
