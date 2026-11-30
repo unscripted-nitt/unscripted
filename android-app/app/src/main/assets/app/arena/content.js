@@ -258,23 +258,23 @@
   /* ───────────────────────── the Journey ───────────────────────── */
   A.JOURNEY = [
     {
-      id: 'c1', name: 'Back Bench', sub: 'Find your voice', color: '#FF8A4C',
+      id: 'c1', name: 'Back Bench', sub: 'Find your voice', color: '#FF8A4C', scene: 'bench',
       nodes: [
-        { id: '1-1', game: 'flight', diff: 1, goal: 'Fly 500 m', target: { distance: 500 } },
+        { id: '1-1', game: 'flight', diff: 1, goal: 'Fly 800 m', target: { distance: 800 } },
         { id: '1-2', game: 'pause', diff: 1, goal: 'Land 3 good pauses', target: { good: 3 } },
         { id: '1-3', game: 'audience', diff: 1, goal: 'Hold 60% of the room', target: { attention: 60 } },
         { id: '1-4', game: 'mines', diff: 1, goal: 'Reach the flag', target: { finish: 1 } },
-        { id: '1-5', game: 'flight', diff: 2, goal: 'Collect 8 stars', target: { stars: 8 } },
+        { id: '1-5', game: 'flight', diff: 2, goal: 'Collect 12 stars', target: { stars: 12 } },
         { id: '1-6', game: 'pause', diff: 2, goal: 'Land 4 perfect pauses', target: { perfect: 4 } },
         { id: '1-B', game: 'flight', diff: 3, boss: 'dragon', goal: 'Defeat the Monotone Dragon', target: { win: 1 } },
       ],
     },
     {
-      id: 'c2', name: 'Open Mic', sub: 'Flow without fillers', color: '#22C55E',
+      id: 'c2', name: 'Open Mic', sub: 'Flow without fillers', color: '#22C55E', scene: 'openmic',
       nodes: [
         { id: '2-1', game: 'racer', diff: 1, goal: 'Stay in the zone 60%', target: { zone: 60 } },
         { id: '2-2', game: 'mines', diff: 2, goal: 'Finish with 2 fillers or fewer', target: { maxFillers: 2 } },
-        { id: '2-3', game: 'hotseat', diff: 1, goal: 'Keep talking for 45 s', target: { coverage: 70 } },
+        { id: '2-3', game: 'hotseat', diff: 1, goal: 'Reach the green light (1 minute)', target: { minSecs: 60 } },
         { id: '2-4', game: 'forge', diff: 1, goal: 'Forge 3 words', target: { forged: 3 } },
         { id: '2-5', game: 'racer', diff: 2, goal: 'Stay in the zone 70%', target: { zone: 70 } },
         { id: '2-6', game: 'audience', diff: 2, goal: 'Hold 70% of the room', target: { attention: 70 } },
@@ -282,7 +282,7 @@
       ],
     },
     {
-      id: 'c3', name: 'Spotlight', sub: 'Command the room', color: '#A78BFA',
+      id: 'c3', name: 'Spotlight', sub: 'Command the room', color: '#A78BFA', scene: 'spotlight',
       nodes: [
         { id: '3-1', game: 'hotseat', diff: 2, goal: 'Handle 2 curveballs', target: { curveballs: 2 } },
         { id: '3-2', game: 'audience', diff: 3, goal: 'Tough crowd: hold 70%', target: { attention: 70 } },
@@ -296,11 +296,27 @@
     },
   ];
   A.BOSSES = {
-    dragon: { name: 'The Monotone Dragon', line: 'Flat voices feed me. Bore me and I breathe fire!', color: '#22C55E' },
-    blank: { name: 'The Blank Mind', line: 'No preparation. No notes. Just you and the fog.', color: '#94A3B8' },
-    clock: { name: 'The Clock', line: 'Finish at exactly sixty seconds. I hide after thirty.', color: '#FACC15' },
-    heckler: { name: 'The Heckler', line: 'I interrupt. I doubt. I never stop. Can you keep your cool?', color: '#EF4444' },
+    dragon: {
+      name: 'The Monotone Dragon', line: 'Flat voices feed me. Bore me and I breathe fire!', color: '#22C55E',
+      taunts: ['Flat voices feed me…', 'Bore me, and I breathe FIRE!'], defeat: 'Your voice turned the dragon to stone!',
+    },
+    blank: {
+      name: 'The Blank Mind', line: 'No preparation. No notes. Just you and the fog.', color: '#94A3B8',
+      taunts: ['No notes. No plan.', 'Stop talking and my fog swallows you.'], defeat: 'Your words burned the fog away!',
+    },
+    clock: {
+      name: 'The Clock', line: 'Finish at exactly sixty seconds. I hide after thirty.', color: '#FACC15',
+      taunts: ['Tick… tock…', 'Exactly sixty seconds. I hide after thirty.'], defeat: 'Right on time. The Clock stops forever!',
+    },
+    heckler: {
+      name: 'The Heckler', line: 'I interrupt. I doubt. I never stop. Can you keep your cool?', color: '#EF4444',
+      taunts: ['Boring!', 'I interrupt. I doubt. I NEVER stop.'], defeat: 'The Heckler sat down. The room is yours!',
+    },
   };
+
+  /* ───────────────────────── round lengths (seconds) ───────────────────────── */
+  // Long enough to get into flow. Free play lets the player choose.
+  A.ROUND = { choices: [60, 120, 180], free: 120, workout: 90, journey: { 1: 90, 2: 120, 3: 120 }, boss: 120, warmup: 10 };
 
   /* ───────────────────────── games (menu info) ───────────────────────── */
   A.GAMES = {

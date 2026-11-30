@@ -9,14 +9,35 @@
 
   A.games.racer = {
     how() {
-      return ['Read each line out loud — it drives your car.', 'On <b>straights</b>, keep a brisk, steady pace.', 'On <b>corners</b>, slow down and stress the words.', 'At a <b>pit stop</b>, pause for a full second. Keep the needle in the green!'];
+      return ['Read the line in the middle of the screen out loud. It drives your car.', '<b>Straights</b>: a brisk, steady pace. <b>Corners</b>: slow down and stress the words.', 'At a <b>pit stop</b>, pause for a full second. Keep the needle in the green!'];
     },
     create(api) {
       const o = api.opts;
-      const maxMs = (o.duration || 75) * 1000;
+      const maxMs = (o.duration || 120) * 1000;
       const tracks = A.shuffle(A.PACE_TRACKS, api.rng);
       const S = { t: 0, track: 0, seg: 0, segs: [], segSyl: 0, segNeed: 1, pace: 0, shown: 0, inZone: 0, timed: 0, over: false, road: 0, curve: 0, drift: 0, pit: null, pits: 0, pitsOk: 0, segsDone: 0, laps: 0, syl: [], ring: new Uint8Array(150), fi: 0, moments: [] };
       const parts = new A.Particles(120);
+      // Teleprompter at eye level: the line, the next line, and the pace bar right under it.
+      const tp = document.createElement('div');
+      tp.className = 'gr-tp';
+      tp.innerHTML = '<span class="gr-tag"></span><div class="gr-line"></div><div class="gr-pace"><i class="zone"></i><i class="needle"></i><b></b></div><div class="gr-next"></div>';
+      api.root.appendChild(tp);
+      const css = document.createElement('style');
+      css.textContent = `.gr-tp{position:absolute;left:14px;right:14px;top:22%;z-index:3;padding:16px 16px 14px;border-radius:24px;background:rgba(6,20,12,.72);border:1px solid rgba(255,255,255,.1);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);text-align:center}
+        .gr-tag{display:inline-block;padding:4px 10px;border-radius:100px;font-size:11px;font-weight:900;letter-spacing:.12em;background:rgba(255,255,255,.12);color:#D1FAE5}
+        .gr-tag.c{background:#B45309;color:#FEF3C7}.gr-tag.t{background:#0369A1;color:#E0F2FE}
+        .gr-line{margin-top:10px;font-size:22px;line-height:1.45;font-weight:800;color:#fff;min-height:64px;animation:grIn .35s}
+        @keyframes grIn{from{opacity:0;transform:translateY(10px)}}
+        .gr-next{margin-top:6px;font-size:14px;font-weight:700;color:rgba(255,255,255,.4);min-height:20px}
+        .gr-pace{position:relative;height:16px;margin:14px 6px 26px;border-radius:8px;background:rgba(255,255,255,.12)}
+        .gr-pace .zone{position:absolute;top:0;bottom:0;border-radius:8px;background:rgba(34,197,94,.55);transition:left .4s,width .4s}
+        .gr-pace .needle{position:absolute;top:-5px;width:6px;height:26px;margin-left:-3px;border-radius:3px;background:#fff;box-shadow:0 0 8px rgba(255,255,255,.7);transition:left .12s linear}
+        .gr-pace.out .needle{background:#F87171;box-shadow:0 0 10px #F87171}
+        .gr-pace b{position:absolute;left:0;right:0;top:21px;text-align:center;font-size:12px;font-weight:900;color:rgba(255,255,255,.75)}`;
+      api.root.appendChild(css);
+      const tpTag = tp.querySelector('.gr-tag'), tpLine = tp.querySelector('.gr-line'), tpNext = tp.querySelector('.gr-next');
+      const tpPace = tp.querySelector('.gr-pace'), tpZone = tp.querySelector('.zone'), tpNeedle = tp.querySelector('.needle'), tpWpm = tp.querySelector('.gr-pace b');
+      const toPct = (v) => A.clamp(v / 240, 0, 1) * 100;
 
       function loadTrack() {
         S.segs = tracks[S.track % tracks.length].map(([k, text]) => ({ k, text }));
@@ -28,9 +49,16 @@
         S.segSyl = 0;
         S.segNeed = sg.k === 't' ? 0 : sylCount(sg.text);
         S.pit = sg.k === 't' ? { start: S.t, ok: false } : null;
-        const label = sg.k === 's' ? 'STRAIGHT · BRISK PACE' : sg.k === 'c' ? 'CORNER · SLOW & STRONG' : 'PIT STOP';
-        api.hud.prompt(sg.k === 't' ? '<b>Pause</b> for one second…' : A.esc(sg.text), label);
-        if (sg.k === 'c') { api.hud.float('Corner ahead!', '#FDE68A', 34); api.haptic('tick'); }
+        tpTag.textContent = sg.k === 's' ? 'STRAIGHT · BRISK PACE' : sg.k === 'c' ? 'CORNER · SLOW & STRONG' : 'PIT STOP · PAUSE';
+        tpTag.className = 'gr-tag ' + sg.k;
+        tpLine.textContent = sg.k === 't' ? '⏸  Pause for one second…' : sg.text;
+        tpLine.style.animation = 'none'; void tpLine.offsetWidth; tpLine.style.animation = '';
+        const nx = S.segs[S.seg + 1];
+        tpNext.textContent = nx ? (nx.k === 't' ? 'Next: pit stop' : nx.text.split(' ').slice(0, 6).join(' ') + '…') : 'Next: new lap';
+        const band = BAND[sg.k];
+        tpPace.style.visibility = band ? 'visible' : 'hidden';
+        if (band) { tpZone.style.left = toPct(band[0]) + '%'; tpZone.style.width = (toPct(band[1]) - toPct(band[0])) + '%'; }
+        if (sg.k === 'c') api.haptic('tick');
       }
       function nextSeg() {
         S.segsDone++;
@@ -73,12 +101,11 @@
           }
         } else if (L.speaking && S.pace > 0) {
           const [lo, hi] = BAND[sg.k];
-          S.timed += 20;
-          if (S.pace >= lo && S.pace <= hi) S.inZone += 20;
+          if (L.t >= api.warmMs) { S.timed += 20; if (S.pace >= lo && S.pace <= hi) S.inZone += 20; }
           // Long readings: move on if they've clearly finished the words.
           if (S.segSyl >= S.segNeed * 1.4) nextSeg();
         }
-        if (L.t >= maxMs) finish();
+        if (L.t >= maxMs) api.wrapUp(finish);
       });
 
       function update(dt) {
@@ -95,12 +122,15 @@
         S.curve += (targetCurve - S.curve) * Math.min(1, dt * 1.2);
         if (S.drift > 0.5 && Math.random() < 0.4) parts.burst(api.root.clientWidth / 2 + (Math.random() - 0.5) * 50, api.root.clientHeight * 0.86, { n: 1, colors: ['rgba(203,213,225,.7)'], speed: 40, gravity: -30, ttl: 0.8, size: 8 });
         const pct = S.timed ? Math.round(S.inZone / S.timed * 100) : 0;
-        api.hud.score(pct + '%', 'IN THE ZONE');
+        api.hud.score(S.t < api.warmMs ? '—' : pct + '%', S.t < api.warmMs ? 'WARM-UP' : 'IN THE ZONE');
+        tpNeedle.style.left = toPct(S.shown) + '%';
+        tpPace.classList.toggle('out', !!out);
+        tpWpm.textContent = S.shown > 5 ? `${Math.round(S.shown)} wpm${out > 0 ? ' · slow down' : out < 0 ? ' · pick it up' : ''}` : '';
         S.outState = out;
         parts.update(dt);
       }
       function draw(g, w, h, time) {
-        const hy = h * 0.46;
+        const hy = h * 0.6;
         const sky = g.createLinearGradient(0, 0, 0, hy);
         sky.addColorStop(0, '#0B1E14'); sky.addColorStop(1, '#2F6B45');
         g.fillStyle = sky; g.fillRect(0, 0, w, hy);
@@ -149,37 +179,6 @@
         const sway = S.drift * Math.sin(time * 9) * 14;
         drawCar(g, w / 2 + sway, h * 0.84, S.drift * Math.sin(time * 9) * 0.12);
         parts.draw(g);
-        if (S.outState) {
-          const msg = S.outState > 0 ? 'TOO FAST — EASE OFF' : sg && sg.k === 'c' ? 'GOOD, KEEP IT SLOW' : 'TOO SLOW — PICK IT UP';
-          g.font = '900 14px DM Sans, sans-serif'; g.textAlign = 'center';
-          const tw = g.measureText(msg).width + 28;
-          g.fillStyle = 'rgba(127,29,29,.85)'; A.roundRect(g, w / 2 - tw / 2, h * 0.715, tw, 30, 15); g.fill();
-          g.fillStyle = '#FECACA'; g.fillText(msg, w / 2, h * 0.715 + 20);
-        }
-        // Speedometer, sitting on the horizon above the road.
-        const band = sg && BAND[sg.k];
-        const R = Math.min(w * 0.2, 84);
-        const gx = w * 0.5, gy = hy - 4;
-        const bg = g.createRadialGradient(gx, gy, R * 0.2, gx, gy, R + 16);
-        bg.addColorStop(0, 'rgba(5,15,10,.85)'); bg.addColorStop(1, 'rgba(5,15,10,.6)');
-        g.fillStyle = bg; g.beginPath(); g.arc(gx, gy, R + 16, Math.PI, 0); g.closePath(); g.fill();
-        const toA = (v) => Math.PI + A.clamp(v / 240, 0, 1) * Math.PI;
-        g.lineCap = 'butt'; g.lineWidth = 11;
-        g.strokeStyle = 'rgba(255,255,255,.14)'; g.beginPath(); g.arc(gx, gy, R, Math.PI, 0); g.stroke();
-        if (band) { g.strokeStyle = '#22C55E'; g.beginPath(); g.arc(gx, gy, R, toA(band[0]), toA(band[1])); g.stroke(); }
-        // Ticks every 40 wpm.
-        g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 2;
-        for (let v = 0; v <= 240; v += 40) { const ta = toA(v); g.beginPath(); g.moveTo(gx + Math.cos(ta) * (R - 9), gy + Math.sin(ta) * (R - 9)); g.lineTo(gx + Math.cos(ta) * (R - 16), gy + Math.sin(ta) * (R - 16)); g.stroke(); }
-        const a = toA(S.shown);
-        g.strokeStyle = S.outState ? '#F87171' : '#FFFFFF'; g.lineWidth = 4; g.lineCap = 'round';
-        g.beginPath(); g.moveTo(gx, gy); g.lineTo(gx + Math.cos(a) * (R - 6), gy + Math.sin(a) * (R - 6)); g.stroke();
-        g.fillStyle = '#fff'; g.beginPath(); g.arc(gx, gy, 6, 0, Math.PI * 2); g.fill();
-        // Digital readout under the dial.
-        const txt = S.shown > 5 ? Math.round(S.shown) + ' wpm' : '— wpm';
-        g.font = '900 16px DM Sans, sans-serif'; g.textAlign = 'center';
-        const rw2 = g.measureText(txt).width + 22;
-        g.fillStyle = S.outState ? 'rgba(127,29,29,.9)' : 'rgba(5,15,10,.85)'; A.roundRect(g, gx - rw2 / 2, gy + 8, rw2, 26, 13); g.fill();
-        g.fillStyle = '#fff'; g.fillText(txt, gx, gy + 26);
       }
       function drawCar(g, x, y, rot) {
         g.save(); g.translate(x, y); g.rotate(rot);
@@ -209,7 +208,7 @@
         });
       }
       const stage = api.stage({ update, draw });
-      return { start() { loadTrack(); stage.start(); }, stop() { offEvent(); offFrame(); stage.stop(); } };
+      return { start() { loadTrack(); stage.start(); }, stop() { offEvent(); offFrame(); stage.stop(); tp.remove(); css.remove(); } };
     },
   };
 })();

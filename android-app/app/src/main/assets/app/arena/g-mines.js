@@ -7,12 +7,14 @@
 
   A.games.mines = {
     how() {
-      return ['Talk about the topic at the top — keep going!', 'Every second you speak moves Echo towards the flag.', 'Each <b>"um"</b> or <b>"uh"</b> sets off a mine. 💥', 'Speak cleanly to build a <b>×5 combo</b>. Pause silently instead of filling the gap.'];
+      return ['Talk about the topic. Every second you speak walks Echo towards the flag.', 'Each <b>"um"</b> or <b>"uh"</b> sets off a mine. 💥', 'Speak cleanly for a <b>×5 combo</b>. Pause silently instead of filling the gap.'];
     },
     create(api) {
       const o = api.opts;
-      const need = (o.duration ? o.duration * 0.75 : o.diff === 1 ? 30 : o.diff === 2 ? 40 : 50) * 1000; // speaking ms to reach the flag
-      const limit = need * 1.9 + 8000;
+      // Real speech is ~65% voiced, so the flag sits about one round-length away.
+      const secs = o.duration || 120;
+      const need = secs * 0.62 * 1000; // speaking ms to reach the flag
+      const limit = secs * 1.5 * 1000; // then wrap up, whatever happens
       const topic = o.topic || A.pick(A.TOPICS, api.rng);
       const S = { t: 0, speak: 0, prog: 0, mult: 1, clean: 0, score: 0, fillers: 0, booms: [], over: false, sit: 0, step: 0, lv: 0, knock: 0, best: 1, moments: [] };
       const parts = new A.Particles(160);
@@ -34,10 +36,15 @@
         mines = Array.from({ length: 40 }, (_, i) => ({ p: i / 40 + r0() * 0.02, side: r0() < 0.5 ? -1 : 1, off: 0.12 + r0() * 0.22 }));
       }
 
-      api.hud.prompt(A.esc(topic), 'YOUR TOPIC');
+      const top = document.createElement('div');
+      top.className = 'ga-topic';
+      top.innerHTML = `<small>YOUR TOPIC</small><span>${A.esc(topic)}</span>`;
+      api.root.appendChild(top);
       const offEvent = api.onEvent((e) => {
         if (S.over || e.type !== 'filler') return;
         S.fillers++;
+        // Warm-up: the mine still pops (so you notice) but costs nothing.
+        if (S.t < api.warmMs) { api.sfx.pop(); api.hud.float('Filler! (warm-up, no penalty)', '#FDBA74', 52); return; }
         S.mult = 1; S.clean = 0;
         S.score = Math.max(0, S.score - 100);
         S.knock = 1;
@@ -65,7 +72,7 @@
           }
         } else if (L.silenceMs > 2500) S.sit = Math.min(1, S.sit + 0.03);
         if (S.prog >= 1) finish(true);
-        if (L.t >= limit) finish(false);
+        if (L.t >= limit) api.wrapUp(() => finish(false));
       });
 
       function update(dt) {
@@ -172,7 +179,7 @@
       }
       const stage = api.stage({ update, draw });
       stage.onResize = () => { field = null; };
-      return { start() { stage.start(); }, stop() { offEvent(); offFrame(); stage.stop(); } };
+      return { start() { stage.start(); api.hud.card(topic, 'YOUR TOPIC', 2200); }, stop() { offEvent(); offFrame(); stage.stop(); top.remove(); } };
     },
   };
 })();

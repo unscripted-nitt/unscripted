@@ -101,15 +101,18 @@
     history: [],
     badges: {},
     micdrop: {},
-    settings: { sound: true, haptics: true, lite: 'auto', camera: null },
+    settings: { sound: true, haptics: true, lite: 'auto', camera: null, roundSecs: 120 },
     account: null,
     queue: [],
     league: null,
     boards: null,
     lastSync: 0,
     seenIntro: {},
+    seenChapters: [],
   });
   let S = Object.assign(fresh(), A.load() || {});
+  if (!Array.isArray(S.seenChapters)) S.seenChapters = [];
+  if (!S.settings.roundSecs) S.settings.roundSecs = 120;
   const save = (now) => A.save(S, now);
 
   function applyPrefs() {
@@ -192,6 +195,8 @@
     overlays.splice(i, 1);
     if (!viaBack) { ignorePop++; history.back(); }
   }
+  A.pushOverlay = pushOverlay;
+  A.popOverlay = popOverlay;
   let ignorePop = 0;
   window.addEventListener('popstate', () => {
     if (ignorePop > 0) { ignorePop--; return; }
@@ -239,20 +244,65 @@
     });
   }
 
-  /* ───────────────────────── top bar + tabs ───────────────────────── */
-  let tab = 'home';
+  /* ───────────────────────── top bar + pages ───────────────────────── */
+  // One home screen (no tabs). Leagues and the profile open as full pages
+  // from the top bar; Android's back button closes them.
+  let openPages = [];
   function renderTop() {
     $('#topStreak').textContent = S.streak.count;
     $('.ga-flame', $('.ga-chip-streak')).classList.toggle('off', S.streak.last !== A.dayNum());
     $('#topLevel').textContent = A.levelFromXp(S.xp).level;
+    $('#topLeague').innerHTML = tierSvg(S.league ? S.league.tierIndex : 0);
+    $('#topAvatar').textContent = S.profile.avatar || '🙂';
+  }
+  function page(kind) {
+    const open = openPages.find((p) => p.kind === kind);
+    if (open) return open;
+    const el = document.createElement('div');
+    el.className = 'ga-page';
+    el.innerHTML = `<div class="ga-page-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><b>${kind === 'leagues' ? 'Leagues' : 'You'}</b></div><div class="ga-page-body"></div>`;
+    document.body.appendChild(el);
+    requestAnimationFrame(() => el.classList.add('on'));
+    const body = $('.ga-page-body', el);
+    const pg = { kind, el, body, render: () => (kind === 'leagues' ? renderLeagues(body) : renderProfile(body)) };
+    let closed = false;
+    const close = (viaBack) => {
+      if (closed) return;
+      closed = true;
+      popOverlay(close, viaBack === true);
+      el.classList.remove('on');
+      openPages = openPages.filter((p) => p !== pg);
+      setTimeout(() => el.remove(), 280);
+    };
+    pg.close = close;
+    pushOverlay(close);
+    $('[data-back]', el).addEventListener('click', () => close());
+    openPages.push(pg);
+    pg.render();
+    A.haptic('tick');
+    if (kind === 'leagues' && S.account && Date.now() - S.lastSync > 60000) syncNow();
+    return pg;
   }
   function showTab(t) {
-    tab = t;
-    $$('.ga-tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
-    $$('.ga-view').forEach((v) => v.classList.toggle('on', v.dataset.view === t));
-    ({ home: renderHome, journey: renderJourney, leagues: renderLeagues, profile: renderProfile })[t]();
-    window.scrollTo(0, 0);
-    if (t === 'leagues' && S.account && Date.now() - S.lastSync > 60000) syncNow();
+    if (t === 'leagues' || t === 'profile') { page(t); return; }
+    if (t === 'journey') { const j = $('#journey'); if (j) smoothScrollTo(j.getBoundingClientRect().top + window.scrollY - 70, 700); return; }
+    renderHome();
+  }
+  function renderAll() { renderTop(); renderHome(); openPages.forEach((p) => p.render()); }
+
+  /** Eased scroll (also used by the journey fly-through). */
+  function smoothScrollTo(y, ms = 900) {
+    const from = window.scrollY;
+    const to = Math.max(0, Math.min(y, document.documentElement.scrollHeight - window.innerHeight));
+    const t0 = performance.now();
+    return new Promise((resolve) => {
+      (function step(now) {
+        const k = Math.min(1, (now - t0) / ms);
+        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+        window.scrollTo(0, from + (to - from) * e);
+        if (k < 1) requestAnimationFrame(step); else resolve();
+      })(t0);
+    });
   }
 
   /* ───────────────────────── home ───────────────────────── */
@@ -270,49 +320,41 @@
     const wDone = S.lastWorkout === A.dayNum();
     const md = S.micdrop[A.dayKey()];
     const ch = currentChapter();
-    const lg = S.league;
+    const qDone = S.quests.list.filter((q) => q.done).length;
     v.innerHTML = `
       <div class="ga-card ga-hero ga-in" style="--i:0">
         ${echo(mood)}
-        <div style="flex:1;min-width:0"><div class="ga-bubble">${name ? `Hi ${esc(name)}! ` : ''}${esc(line)}<small>${wDone ? 'Workout done today ✓' : '3 quick rounds · about 3 minutes'}</small></div></div>
+        <div style="flex:1;min-width:0"><div class="ga-bubble">${name ? `Hi ${esc(name)}! ` : ''}${esc(line)}</div></div>
       </div>
-      <button class="ga-btn ga-workout ga-in" style="--i:1" data-act="workout">${icon('bolt')}${wDone ? 'Train again' : 'Start today\'s workout'}</button>
-      <div class="ga-quests ga-in" style="--i:2">${S.quests.list.map((q) => {
-        const d = questDef(q.id); const pct = Math.min(100, Math.round(q.prog / d.goal * 100));
-        return `<div class="ga-quest ${q.done ? 'done' : ''}"><small>${q.done ? '✓ ' : ''}${esc(d.text)}</small><div class="ga-qbar"><i style="width:${pct}%"></i></div></div>`;
-      }).join('')}</div>
+      ${wDone && ch.next
+        ? `<button class="ga-btn ga-workout ga-in" style="--i:1" data-act="continue">${icon('bolt')}Continue: ${esc(ch.next.goal)}</button>`
+        : `<button class="ga-btn ga-workout ga-in" style="--i:1" data-act="workout">${icon('bolt')}${wDone ? 'Train again' : 'Start today\'s workout'}<small>3 rounds · about 6 min</small></button>`}
+      <div class="ga-today ga-in" style="--i:2">
+        <button class="ga-card ga-micdrop" data-act="micdrop">
+          <span class="ga-micdrop-ic">${icon('drop')}</span>
+          <span><b>Mic Drop #${micdropNum()}</b><small>${md ? `${md.score} · ${md.grid}` : 'Today\'s prompt'}</small></span>
+        </button>
+        <button class="ga-card ga-qcard" data-act="quests">
+          <span class="ga-qrings">${S.quests.list.map((q) => { const d = questDef(q.id); const pct = Math.min(100, Math.round(q.prog / d.goal * 100)); return `<i style="--p:${pct}" class="${q.done ? 'done' : ''}"></i>`; }).join('')}</span>
+          <span><b>Quests</b><small>${qDone}/3 done${S.quests.chest ? ' · chest ✓' : ''}</small></span>
+        </button>
+      </div>
 
-      <div class="ga-h">Daily Mic Drop</div>
-      <button class="ga-card ga-micdrop ga-in" style="--i:3;width:100%;text-align:left;color:inherit" data-act="micdrop">
-        <span class="ga-micdrop-ic">${icon('drop')}</span>
-        <span><b>Mic Drop #${micdropNum()}</b><small>${md ? `You scored ${md.score} · ${md.grid}` : 'One prompt. Everyone. Today only.'}</small></span>
-        <span class="go">${md ? 'SHARE' : 'PLAY'}</span>
-      </button>
-
-      <div class="ga-h">Journey <button data-tab-go="journey">See map</button></div>
-      <button class="ga-card ga-journey-card ga-in" style="--i:4;width:100%;text-align:left;color:inherit" data-act="continue">
-        <span class="ga-ring" style="--p:${ch.pct};--c:${ch.chapter.color}"><span>${ch.done}/${ch.total}</span></span>
-        <span style="flex:1"><b style="display:block;font-size:17px">${esc(ch.chapter.name)}</b><small style="color:var(--mid);font-weight:700">${ch.next ? 'Next: ' + esc(ch.next.goal) : 'Chapter complete!'}</small></span>
-        ${icon('bolt', 'var(--gold)')}
-      </button>
-
-      <div class="ga-h">Games</div>
-      <div class="ga-games">${Object.entries(A.GAMES).map(([id, g], i) => {
+      <div class="ga-h">Free play</div>
+      <div class="ga-carousel ga-in" style="--i:3">${Object.entries(A.GAMES).map(([id, g]) => {
         const b = S.best[id];
         const stars = b ? b.stars : 0;
-        return `<button class="ga-game ga-in ${id === 'audience' ? 'wide' : ''}" style="--i:${5 + i};--g1:${g.grad[0]};--g2:${g.grad[1]}" data-game="${id}">
-          <span class="gi">${icon(GAME_ICON[id])}</span>
-          <span><b>${esc(g.name)}</b><small>${esc(g.short)} · ${esc(A.SKILLS[g.skill].name)}</small></span>
+        return `<button class="ga-gcard" style="--g1:${g.grad[0]};--g2:${g.grad[1]};--c:${g.color}" data-game="${id}">
+          <canvas data-preview="${id}"></canvas>
+          <span class="txt"><b>${esc(g.name)}</b><small>${esc(A.SKILLS[g.skill].name)}</small></span>
           <span class="stars">${[0, 1, 2].map((k) => `<i class="${k < stars ? 'on' : ''}"></i>`).join('')}</span>
         </button>`;
       }).join('')}</div>
 
-      <div class="ga-h">League</div>
-      <button class="ga-card ga-league-card ga-in" style="--i:13;width:100%;text-align:left;color:inherit" data-tab-go="leagues">
-        ${tierSvg(lg ? lg.tierIndex : 0)}
-        <span style="flex:1"><b style="display:block;font-size:17px">${S.account ? `${TIERS[lg ? lg.tierIndex : 0].name} League` : 'Weekly leagues'}</b>
-        <small style="color:var(--mid);font-weight:700">${S.account ? (lg && lg.rank ? `You're #${lg.rank} this week` : 'Play a round to join this week') : 'Sign up free to compete each week'}</small></span>
-      </button>`;
+      <div class="ga-h" id="journey">Journey</div>
+      ${journeyHtml()}`;
+    if (A.Previews) A.Previews.mount(v);
+    afterJourney(v);
   }
 
   function micdropNum() { return A.micdropNum(); }
@@ -336,52 +378,98 @@
     const done = nodes.filter((n) => S.journey[n.id] > 0).length;
     return { chapter, next, done, total: nodes.length, pct: Math.round(done / nodes.length * 100) };
   }
-  function renderJourney() {
-    const v = $('.ga-view[data-view="journey"]');
+  // Path geometry for a chapter: node centres (x in %, y in px).
+  function chapterGeom(c) {
+    const xs = c.nodes.map((_, i) => 50 + Math.sin(i * 1.15) * 28);
+    const pts = c.nodes.map((_, i) => [xs[i], 46 + i * 104]);
+    const seg = (i) => { const [x0, y0] = pts[i]; const [x1, y1] = pts[i + 1]; return `M${x0} ${y0} C${x0} ${y0 + 52}, ${x1} ${y1 - 52}, ${x1} ${y1}`; };
+    return { xs, pts, seg };
+  }
+  function journeyHtml() {
     const all = flatNodes();
     const cur = all.find((n) => !(S.journey[n.id] > 0) && nodeUnlocked(n, all));
-    v.innerHTML = A.JOURNEY.map((c) => {
+    return A.JOURNEY.map((c, ci) => {
       const n = c.nodes.length;
       const done = c.nodes.filter((x) => S.journey[x.id] > 0).length;
-      const xs = c.nodes.map((_, i) => 50 + Math.sin(i * 1.15) * 28);
-      const pts = c.nodes.map((_, i) => [xs[i], 46 + i * 104]);
-      let d = `M${pts[0][0]} ${pts[0][1]}`;
-      for (let i = 1; i < pts.length; i++) {
-        const [x0, y0] = pts[i - 1]; const [x1, y1] = pts[i];
-        d += ` C${x0} ${y0 + 52}, ${x1} ${y1 - 52}, ${x1} ${y1}`;
-      }
+      const { xs, pts, seg } = chapterGeom(c);
+      const h = n * 104 + 30;
+      const segs = c.nodes.slice(0, -1).map((node, i) => {
+        const lit = S.journey[node.id] > 0;
+        const flying = pendingFly && pendingFly.from === node.id;
+        return `<path class="seg ${lit && !flying ? 'lit' : ''} ${flying ? 'fly' : ''}" d="${seg(i)}" style="--c:${c.color}"/>`;
+      }).join('');
       return `<div class="ga-chapter">
-        <div class="ga-chapter-head ga-in" style="--c:${c.color}"><div><b>${esc(c.name)}</b><small>${esc(c.sub)}</small></div><span class="ga-pill">${done}/${n}</span></div>
-        <div class="ga-path" style="--n:${n}">
-          <svg class="road" viewBox="0 0 100 ${n * 104 + 30}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="16" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-          <path d="${d}" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="3" stroke-dasharray="2 12" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+        <button class="ga-chapter-head ga-in" style="--c:${c.color}" data-chapter="${ci}"><div><small>CHAPTER ${ci + 1}</small><b>${esc(c.name)}</b><span>${esc(c.sub)}</span></div><span class="ga-pill">${done}/${n}</span></button>
+        <div class="ga-path" style="--n:${n};height:${h}px">
+          <svg class="road" viewBox="0 0 100 ${h}" preserveAspectRatio="none">${c.nodes.slice(0, -1).map((_, i) => `<path class="base" d="${seg(i)}"/>`).join('')}${segs}</svg>
           ${c.nodes.map((node, i) => {
             const unlocked = nodeUnlocked(node, all);
             const stars = S.journey[node.id] || 0;
             const isCur = cur && cur.id === node.id;
+            const isNew = pendingFly && pendingFly.to === node.id;
             const g = A.GAMES[node.game];
             const color = node.boss ? A.BOSSES[node.boss].color : g.color;
             const side = xs[i] < 50 ? 'left' : 'right';
             const ic = node.boss ? ({ dragon: 'dragon', blank: 'brain', clock: 'clock', heckler: 'mega' })[node.boss] : GAME_ICON[node.game];
-            return `<button class="ga-node ${side} ${unlocked ? '' : 'locked'} ${isCur ? 'current' : ''} ${node.boss ? 'boss' : ''}" style="left:${xs[i]}%;top:${pts[i][1] - 32}px;--i:${i};--c:${unlocked ? color : '#2B2638'}" data-node="${node.id}">
+            return `<button class="ga-node ${side} ${unlocked ? '' : 'locked'} ${isCur ? 'current' : ''} ${node.boss ? 'boss' : ''} ${isNew ? 'fresh' : ''}" style="left:${xs[i]}%;top:${pts[i][1] - 32}px;--i:${i};--c:${unlocked ? color : '#2B2638'}" data-node="${node.id}">
               ${isCur ? echo('happy') : ''}
               <span class="disc">${unlocked ? icon(ic) : icon('lock', '#8F86A6')}</span>
               ${node.boss ? '' : `<span class="nstars">${[0, 1, 2].map((k) => `<i class="${k < stars ? 'on' : ''}"></i>`).join('')}</span>`}
-              <span class="nlabel">${node.boss ? esc(A.BOSSES[node.boss].name) : esc(node.id)}</span>
+              <span class="nlabel">${node.boss ? esc(A.BOSSES[node.boss].name) : esc(node.goal)}</span>
             </button>`;
           }).join('')}
         </div></div>`;
     }).join('') + `<div class="ga-card ga-final ga-in">${icon('crown', 'var(--gold)', 'ga-ic-lg')}<b>Final quest: the real stage</b>
       <p class="ga-note" style="margin:0 0 12px">Beat the Journey, then take a role at an Unscripted meet. That's where speakers are made.</p>
       <button class="ga-btn sm gold" data-act="join-club">Join a meet</button></div>`;
-    const curEl = $('.ga-node.current', v);
-    if (curEl) setTimeout(() => curEl.scrollIntoView({ block: 'center', behavior: 'smooth' }), 250);
   }
-  function openNode(id) {
+
+  // After clearing a level: the camera glides along the path, the new path draws
+  // itself, and the next level pops open. A new chapter gets its film-style opening.
+  let pendingFly = null;
+  async function afterJourney(v) {
+    const fly = pendingFly;
+    if (!fly) return;
+    pendingFly = null;
+    const fromEl = $(`.ga-node[data-node="${fly.from}"]`, v);
+    const toEl = $(`.ga-node[data-node="${fly.to}"]`, v);
+    const segEl = $('path.seg.fly', v);
+    if (!fromEl) return;
+    const center = (el) => el.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.45;
+    window.scrollTo(0, center(fromEl));
+    fromEl.classList.add('cleared');
+    A.sfx.star(2);
+    await A.sleep(650);
+    if (segEl) {
+      const len = segEl.getTotalLength();
+      segEl.style.strokeDasharray = `${len}`;
+      segEl.style.strokeDashoffset = `${len}`;
+      segEl.getBoundingClientRect();
+      segEl.classList.add('lit');
+      segEl.style.transition = 'stroke-dashoffset 1s cubic-bezier(.4,0,.2,1)';
+      segEl.style.strokeDashoffset = '0';
+      A.sfx.whoosh();
+    }
+    if (toEl) {
+      await smoothScrollTo(center(toEl), 1100);
+      toEl.classList.add('unlocking');
+      A.sfx.pop(); A.haptic('success');
+      await A.sleep(700);
+      const ci = A.JOURNEY.findIndex((c) => c.nodes[0].id === fly.to);
+      if (ci > 0 && !S.seenChapters.includes(ci)) {
+        S.seenChapters.push(ci); save();
+        if (A.Cine) await A.Cine.chapter(A.JOURNEY[ci], ci);
+      }
+    }
+  }
+
+  async function openNode(id) {
     const all = flatNodes();
     const n = all.find((x) => x.id === id);
     if (!n) return;
     if (!nodeUnlocked(n, all)) { A.haptic('heavy'); toast('Clear the previous level to unlock this one.'); return; }
+    // A chapter opens like a film the first time you step into it.
+    if (!S.seenChapters.includes(n.ci)) { S.seenChapters.push(n.ci); save(); if (A.Cine) await A.Cine.chapter(n.chapter, n.ci); }
     const g = A.GAMES[n.game];
     const stars = S.journey[n.id] || 0;
     const boss = n.boss ? A.BOSSES[n.boss] : null;
@@ -397,8 +485,7 @@
   }
 
   /* ───────────────────────── leagues ───────────────────────── */
-  function renderLeagues() {
-    const v = $('.ga-view[data-view="leagues"]');
+  function renderLeagues(v) {
     if (!S.account) {
       v.innerHTML = `<div class="ga-card ga-league-head ga-in">${tierSvg(0)}<b>Weekly leagues</b>
         <p class="ga-note">Earn XP all week and climb from Bronze to Diamond in groups of up to 30 speakers. The top players move up every Monday.</p>
@@ -445,8 +532,7 @@
   }
 
   /* ───────────────────────── profile ───────────────────────── */
-  function renderProfile() {
-    const v = $('.ga-view[data-view="profile"]');
+  function renderProfile(v) {
     const L = A.levelFromXp(S.xp);
     const forged = Object.keys(S.cards).length;
     v.innerHTML = `
@@ -576,6 +662,12 @@
   /** Runs a game from intro to results. opts: {mode, node, diff, boss, target, topic, workout, duration} */
   async function runGame(id, opts = {}) {
     const meta = A.GAMES[id];
+    // Round length: long enough to get into flow. Free play lets you choose.
+    const R = A.ROUND;
+    // A caller that passes its own duration (drills, workouts) keeps it; "Play again" reuses opts, so decide once.
+    if (opts.chooseLength == null) opts.chooseLength = !opts.duration && !opts.boss && !opts.workout && opts.mode !== 'journey' && opts.mode !== 'micdrop' && id !== 'forge' && id !== 'hotseat';
+    if (opts.chooseLength) opts.duration = S.settings.roundSecs || R.free;
+    else if (!opts.duration && id !== 'forge') opts.duration = opts.boss ? R.boss : opts.workout ? R.workout : opts.mode === 'journey' ? R.journey[opts.diff || 1] : R.free;
     const sess = { id, opts, closed: false };
     current = sess;
     showLayer();
@@ -607,22 +699,45 @@
   function showIntro(sess, meta, mod) {
     const o = sess.opts;
     const boss = o.boss ? A.BOSSES[o.boss] : null;
-    const how = (mod.how && mod.how(o)) || [];
+    const how = ((mod.how && mod.how(o)) || []).slice(0, 3);
     const title = boss ? boss.name : o.mode === 'micdrop' ? `Mic Drop #${micdropNum()}` : meta.name;
-    const el = screen(`<div class="ga-intro" style="--g1:${meta.grad[0]}">
+    const len = (secs) => (secs >= 60 && secs % 60 === 0 ? `${secs / 60} min` : `${secs} s`);
+    const el = screen(`<div class="ga-intro" style="--g1:${meta.grad[0]};--c:${meta.color}">
       <div class="ga-intro-top"><button class="ga-icon" data-x aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       <span class="ga-pill">${o.workout ? `Workout ${o.workout.index + 1}/${o.workout.total}` : o.mode === 'journey' ? esc(o.node.id) : esc(A.SKILLS[meta.skill].name)}</span></div>
       <div class="ga-intro-art" style="background:${boss ? boss.color : meta.color}">${icon(boss ? ({ dragon: 'dragon', blank: 'brain', clock: 'clock', heckler: 'mega' })[o.boss] : GAME_ICON[sess.id])}</div>
       <h1>${esc(title)}</h1>
       <p class="sub">${esc(o.mode === 'micdrop' ? 'One prompt for everyone today. Make it count.' : meta.short)}</p>
-      ${boss ? `<div class="ga-boss-card">${echo('wow')}<div><b>"${esc(boss.line)}"</b><small>Boss battle · big XP</small></div></div>` : ''}
-      ${o.node ? `<p class="goal"><span class="ga-pill" style="font-size:14px;color:#fff">🎯 ${esc(o.node.goal)}</span></p>` : ''}
+      ${boss ? `<div class="ga-boss-card">${A.Cine ? '<canvas width="72" height="72"></canvas>' : echo('wow')}<div><b>"${esc(boss.line)}"</b><small>Boss battle · big XP</small></div></div>` : ''}
+      ${o.node ? `<p class="goal"><span class="ga-pill">🎯 ${esc(o.node.goal)}</span></p>` : ''}
       <ul class="ga-how">${how.map((h, i) => `<li style="--i:${i}"><i>${i + 1}</i><span>${h}</span></li>`).join('')}</ul>
       <div class="spacer"></div>
+      ${o.chooseLength ? `<div class="ga-len"><small>Round length</small><div class="ga-seg" data-len>${A.ROUND.choices.map((c) => `<button type="button" data-secs="${c}" class="${o.duration === c ? 'on' : ''}">${len(c)}</button>`).join('')}</div></div>`
+        : sess.id !== 'forge' && o.duration ? `<p class="ga-len-note">${o.mode === 'micdrop' || sess.id === 'hotseat' ? 'Speak for 1–2 minutes' : `${len(o.duration)} round`}</p>` : ''}
       <button class="ga-btn" data-start style="--c:${meta.color};--cd:rgba(0,0,0,.45)">${icon(mod.usesMic === false ? 'bolt' : 'mic')}${mod.usesMic === false ? 'Start' : 'I\'m ready'}</button>
     </div>`, 'scroll');
     $('[data-x]', el).addEventListener('click', () => sess.close());
     $('[data-start]', el).addEventListener('click', () => startGame(sess));
+    // The boss, in person, next to its taunt.
+    const bc = $('.ga-boss-card canvas', el);
+    if (bc) {
+      const d = Math.min(2, window.devicePixelRatio || 1);
+      bc.width = 72 * d; bc.height = 72 * d;
+      const g = bc.getContext('2d');
+      g.scale(d, d);
+      const [y, size] = ({ dragon: [38, 22], blank: [36, 46], clock: [36, 44], heckler: [30, 48] })[o.boss] || [38, 22];
+      A.Cine.drawBoss(o.boss, g, 36, y, size, { t: 0, flap: 0.5, mouth: 0.25 });
+    }
+    const seg = $('[data-len]', el);
+    if (seg) seg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-secs]');
+      if (!b) return;
+      o.duration = +b.dataset.secs;
+      S.settings.roundSecs = o.duration;
+      save();
+      $$('button', seg).forEach((x) => x.classList.toggle('on', x === b));
+      A.haptic('tick');
+    });
     // Living Audience: let the phone fetch its face model while they read.
     if (mod.wantsCamera && S.settings.camera !== false && !A.prefs.lite && A.inApp && A.device.camera !== false) A.Face.warm();
   }
@@ -665,6 +780,11 @@
       const c = await A.Voice.calibrate(1100);
       if (sess.closed) return;
       if (c && c.noisy) toast('It\'s a bit noisy here — speak up!');
+    }
+    // Bosses make an entrance first.
+    if (sess.opts.boss && A.Cine) {
+      await A.Cine.bossIntro(sess.opts.boss);
+      if (sess.closed) return;
     }
     await countdown(sess);
     if (sess.closed) return;
@@ -741,6 +861,7 @@
     };
     let lastLv = 0;
     const micFrame = (L) => {
+      sess.lastL = L;
       if (!mic) return;
       lastLv = L.speaking ? L.level : lastLv * 0.8;
       mic.classList.toggle('live', L.speaking);
@@ -758,6 +879,43 @@
       onFrame: (fn) => A.Voice.onFrame(fn),
       onEvent: (fn) => A.Voice.onEvent(fn),
       lockMic(v) { sess.micTextLock = v; },
+      warmMs: A.ROUND.warmup * 1000,
+      /** Time's up: never cut a speaker off mid-sentence. Ends at the next pause (max 12 s). */
+      wrapUp(done) {
+        if (sess.wrapping || sess.done) return;
+        sess.wrapping = true;
+        const L = sess.lastL;
+        if (!L || (!L.speaking && L.silenceMs > 600)) { done(); return; }
+        hud.card('Wrap it up…', 'TIME', 1300);
+        sess.micTextLock = true; hud.micText('Finish your sentence');
+        const t0 = Date.now();
+        const off = A.Voice.onFrame((F) => {
+          if ((!F.speaking && F.silenceMs >= 700) || Date.now() - t0 > 12000) { off(); done(); }
+        });
+      },
+      /** A big moment: time slows, colours pop. */
+      slowmo(ms = 1500, label = '') {
+        const st = sess.stage;
+        if (!st || A.prefs.lite) { if (label) hud.float(label, '#FDE68A', 34); return; }
+        root.classList.add('ga-pop');
+        const t0 = performance.now();
+        const step = () => {
+          const k = (performance.now() - t0) / ms;
+          if (k >= 1 || !sess.stage) { if (sess.stage) sess.stage.timeScale = 1; root.classList.remove('ga-pop'); return; }
+          sess.stage.timeScale = k < 0.12 ? 1 - (k / 0.12) * 0.75 : k > 0.72 ? 0.25 + ((k - 0.72) / 0.28) * 0.75 : 0.25;
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        if (label) {
+          const t = document.createElement('div');
+          t.className = 'ga-moment-title';
+          t.textContent = label;
+          root.appendChild(t);
+          setTimeout(() => t.remove(), ms + 300);
+        }
+        A.sfx.ooh(); A.haptic('heavy');
+        setTimeout(() => A.sfx.heartbeat(), 150);
+      },
       end: (res) => finishGame(sess, res),
       abort: () => sess.close(),
       prefs: A.prefs, device: A.device,
@@ -822,6 +980,11 @@
       const prev = S.journey[o.node.id] || 0;
       S.journey[o.node.id] = Math.max(prev, o.boss ? 3 : Math.max(1, stars));
       cleared = prev === 0;
+      if (cleared) {
+        const all = flatNodes();
+        const i = all.findIndex((x) => x.id === o.node.id);
+        if (all[i + 1]) pendingFly = { from: o.node.id, to: all[i + 1].id };
+      }
     }
     if (won) S.stats.bosses++;
     // streak + quests
@@ -860,7 +1023,9 @@
     save(true);
     const review = voice ? buildReview(voice, res, sess) : null;
     sess.review = review;
-    showResults(sess, res, { stars, xp, chest, before, after, newBest, newBadges, newQuests, streakUp, voice, review, won, goalMet });
+    const show = () => { if (!sess.closed) showResults(sess, res, { stars, xp, chest, before, after, newBest, newBadges, newQuests, streakUp, voice, review, won, goalMet }); };
+    // Beat a boss: it turns to stone and shatters into music notes first.
+    if (won && A.Cine) A.Cine.bossDefeat(o.boss).then(show); else show();
     scheduleSync();
   }
 
@@ -892,20 +1057,23 @@
     const line = o.boss ? (r.won ? 'Legendary. The crowd is on its feet.' : 'Bosses take a few tries. Go again?') : A.pick(r.stars >= 2 ? A.ECHO.good : r.stars === 1 ? A.ECHO.ok : A.ECHO.low);
     const L = r.after;
     const metrics = (res.metrics || []).slice(0, 3);
+    const moreRounds = o.workout && o.workout.index < o.workout.total - 1;
+    const unlocks = [
+      ...(r.chest ? [`<div class="ga-unlock"><span class="bd">${icon('chest')}</span><span><b>Daily quests complete!</b><small>+${r.chest} XP${S.streak.freezes ? ' · streak freeze ready' : ''}</small></span></div>`] : []),
+      ...r.newBadges.map((b) => `<div class="ga-unlock"><span class="bd">${icon(b.icon)}</span><span><b>Badge: ${esc(b.name)}</b><small>${esc(b.desc)}</small></span></div>`),
+    ].slice(0, 2).join('');
     const el = screen(`<div class="ga-results" style="--g1:${meta.grad[0]}">
       <div class="ga-bigstars">${[0, 1, 2].map(() => '<i></i>').join('')}</div>
       <h1>${esc(head)}</h1><p class="sub">${esc(line)}</p>
-      <div class="ga-scorebig" id="rScore">0</div><small style="color:var(--mid);font-weight:800;letter-spacing:.12em">${esc(res.scoreLabel || 'SCORE')}${r.newBest ? ' · NEW BEST!' : ''}</small>
+      <div class="ga-scorebig" id="rScore">0</div><small class="ga-scorelbl">${esc(res.scoreLabel || 'SCORE')}${r.newBest ? ' · NEW BEST!' : ''}</small>
       ${o.node ? `<p style="margin:10px 0 0"><span class="ga-pill" style="color:${r.goalMet || r.won ? '#86EFAC' : '#FCA5A5'}">${r.goalMet || r.won ? '✓' : '✗'} ${esc(o.node.goal)}</span></p>` : ''}
       <div class="ga-metrics">${metrics.map((m, i) => `<div class="ga-metric" style="--i:${i}"><b>${esc(m.value)}</b><small>${esc(m.label)}</small></div>`).join('')}</div>
       <div class="ga-xpgain"><b>+${r.xp + r.chest} XP</b><div class="ga-xpbar"><i style="width:${Math.round(r.before.into / r.before.need * 100)}%"></i></div><small style="font-weight:900">Lv ${L.level}</small></div>
-      ${r.chest ? `<div class="ga-unlock"><span class="bd">${icon('chest')}</span><span><b style="display:block">Daily quests complete!</b><small style="color:var(--mid);font-weight:700">+${r.chest} XP${S.streak.freezes ? ' · streak freeze ready' : ''}</small></span></div>` : ''}
-      ${r.newBadges.map((b) => `<div class="ga-unlock"><span class="bd">${icon(b.icon)}</span><span><b style="display:block">Badge: ${esc(b.name)}</b><small style="color:var(--mid);font-weight:700">${esc(b.desc)}</small></span></div>`).join('')}
+      ${unlocks}
       <div class="actions">
-        ${r.review ? `<button class="ga-btn violet" data-review>${icon('star')}Speech Review</button>` : ''}
-        ${res.share ? `<button class="ga-btn ghost" data-share>${icon('share')}Share</button>` : ''}
-        <button class="ga-btn ${r.review ? 'ghost' : ''}" data-next>${o.workout && o.workout.index < o.workout.total - 1 ? 'Next round' : 'Continue'}</button>
-        ${o.workout ? '' : '<button class="ga-link" data-again style="width:100%">Play again</button>'}
+        ${r.review ? `<button class="ga-review-cta" data-review><span class="ic">${icon('star')}</span><span><b>Speech Review</b><small>Your best moment and one thing to fix</small></span><span class="go">›</span></button>` : ''}
+        <button class="ga-btn" data-next>${moreRounds ? 'Next round' : 'Continue'}</button>
+        <div class="ga-row-actions">${o.workout ? '' : '<button class="ga-link" data-again>Play again</button>'}${res.share ? `<button class="ga-link" data-share>Share</button>` : ''}</div>
       </div></div>`, 'scroll');
     // Animations: stars one by one, score count-up, XP bar.
     const starEls = $$('.ga-bigstars i', el);
@@ -960,7 +1128,7 @@
   };
   function buildReview(v, res, sess) {
     const M = [];
-    const add = (t, cls, title, text, fix) => M.push({ t, cls, title, text, fix });
+    const add = (t, cls, title, text, fix, kind) => M.push({ t, cls, title, text, fix, kind });
     const dur = Math.max(1, v.durMs);
     // fillers (grouped)
     const f = v.fillers;
@@ -968,16 +1136,16 @@
       let j = i;
       while (j + 1 < f.length && f[j + 1].t0 - f[i].t0 <= 5000) j++;
       const n = j - i + 1;
-      if (n >= 3) add(f[i].t0, 'blunder', `${n} fillers in 5 seconds`, 'A cluster of "um"s. Slow down and breathe instead of filling the gap.', 'mines');
-      else if (n === 2) add(f[i].t0, 'mistake', 'Two fillers close together', 'Two "um"s back to back. A short silent pause works better.', 'mines');
-      else add(f[i].t0, 'inaccuracy', 'Filler word', 'One "um" or "uh". Try a silent breath instead.', 'mines');
+      if (n >= 3) add(f[i].t0, 'blunder', `${n} fillers in 5 seconds`, 'A cluster of "um"s. Slow down and breathe instead of filling the gap.', 'mines', 'fillers');
+      else if (n === 2) add(f[i].t0, 'mistake', 'Two fillers close together', 'Two "um"s back to back. A short silent pause works better.', 'mines', 'fillers');
+      else add(f[i].t0, 'inaccuracy', 'Filler word', 'One "um" or "uh". Try a silent breath instead.', 'mines', 'fillers');
       i = j + 1;
     }
     // pauses
     let brill = 0;
     v.pauses.forEach((p) => {
-      if (p.kind === 'dead') add(p.t0, 'blunder', `Dead air: ${(p.dur / 1000).toFixed(1)} s`, 'A long silence loses the room. Keep a backup line ready: "Here\'s why that matters…"', 'hotseat');
-      else if (p.kind === 'long') add(p.t0, 'inaccuracy', `Long pause: ${(p.dur / 1000).toFixed(1)} s`, 'A bit too long. Around one second is the sweet spot.', 'pause');
+      if (p.kind === 'dead') add(p.t0, 'blunder', `Dead air: ${(p.dur / 1000).toFixed(1)} s`, 'A long silence loses the room. Keep a backup line ready: "Here\'s why that matters…"', 'hotseat', 'dead');
+      else if (p.kind === 'long') add(p.t0, 'inaccuracy', `Long pause: ${(p.dur / 1000).toFixed(1)} s`, 'A bit too long. Around one second is the sweet spot.', 'pause', 'long');
       else if (p.kind === 'power') {
         if (v.firstSpeechMs < 0 || p.t0 - v.firstSpeechMs < 1500) return; // too early to mean anything
         // Brilliant only after a real stretch of speech (not the start of the round).
@@ -989,11 +1157,11 @@
       }
     });
     // monotone
-    v.monotone.forEach((m) => add(m.t0, 'mistake', `Flat voice for ${Math.round((m.t1 - m.t0) / 1000)} s`, 'Your pitch hardly moved. Lift it for questions and excitement, drop it to sound sure.', 'flight'));
+    v.monotone.forEach((m) => add(m.t0, 'mistake', `Flat voice for ${Math.round((m.t1 - m.t0) / 1000)} s`, 'Your pitch hardly moved. Lift it for questions and excitement, drop it to sound sure.', 'flight', 'flat'));
     // opening and finish
     if (v.firstSpeechMs >= 0) {
       if (v.firstSpeechMs <= 1800 && !f.some((x) => x.t0 < v.firstSpeechMs + 5000)) add(v.firstSpeechMs, 'great', 'Strong opening', 'You started quickly and cleanly. First impressions count.');
-      else if (v.firstSpeechMs > 4000) add(0, 'inaccuracy', 'Slow start', `You took ${(v.firstSpeechMs / 1000).toFixed(1)} s to begin. Have an opening line ready.`, 'hotseat');
+      else if (v.firstSpeechMs > 4000) add(0, 'inaccuracy', 'Slow start', `You took ${(v.firstSpeechMs / 1000).toFixed(1)} s to begin. Have an opening line ready.`, 'hotseat', 'slow');
     }
     // clean stretches
     let cleanGiven = 0;
@@ -1024,47 +1192,208 @@
     return { moments: M, accuracy: acc, tally, v, res, game: sess.id };
   }
 
+  // The single most useful thing to work on next.
+  const FIX = {
+    fillers: { icon: 'mine', title: 'Fillers crept in', why: 'Each "um" makes you sound less sure of yourself.', tip: 'When you feel an "um" coming, close your mouth and take a silent breath instead. Silence sounds confident.', game: 'mines' },
+    dead: { icon: 'pause', title: 'Long silences', why: 'A silence of 3+ seconds loses the room.', tip: 'Keep a bridge line ready, like "Here\'s why that matters…" or "Let me give you an example."', game: 'hotseat' },
+    flat: { icon: 'plane', title: 'A flat voice', why: 'A steady pitch sounds bored, even when you aren\'t.', tip: 'Lift your voice on questions and exciting words. Drop it at the end of a strong point.', game: 'flight' },
+    rushed: { icon: 'pause', title: 'Rushed pauses', why: 'Without pauses, your ideas blur together.', tip: 'Finish a thought, stop, breathe in, then start the next one.', game: 'pause' },
+    slow: { icon: 'fire', title: 'A slow start', why: 'The first seconds decide whether people listen.', tip: 'Prepare your first sentence before you begin, and say it the moment you start.', game: 'hotseat' },
+    long: { icon: 'pause', title: 'Pauses a bit too long', why: 'About one second is the sweet spot.', tip: 'Count "one" in your head during a pause, then carry on.', game: 'pause' },
+    pace: { icon: 'car', title: 'Pace out of the zone', why: 'Too fast is hard to follow; too slow loses energy.', tip: 'Aim for a relaxed conversation speed, and slow right down for your key line.', game: 'racer' },
+  };
+  const FIX_BY_GAME = { mines: 'fillers', pause: 'rushed', flight: 'flat', hotseat: 'dead', racer: 'pace' };
+  function topIssue(R) {
+    const cost = {};
+    R.moments.forEach((m) => {
+      const w = m.cls === 'blunder' ? 3 : m.cls === 'mistake' ? 2 : m.cls === 'inaccuracy' ? 1 : 0;
+      const k = m.kind || FIX_BY_GAME[m.fix];
+      if (w && FIX[k]) cost[k] = (cost[k] || 0) + w;
+    });
+    const top = Object.entries(cost).sort((a, b) => b[1] - a[1])[0];
+    return top ? FIX[top[0]] : null;
+  }
+  function bestMoment(R) {
+    return R.moments.find((m) => m.cls === 'brilliant') || R.moments.find((m) => m.cls === 'great') || R.moments.find((m) => m.cls === 'good') || null;
+  }
+
+  // Three short steps instead of one long page: how it went, a replay, one fix.
   function showReview(sess, R) {
     const v = R.v;
-    const best = R.accuracy >= 85 ? 'Excellent delivery' : R.accuracy >= 70 ? 'Solid, with room to sharpen' : R.accuracy >= 50 ? 'Good effort — a few things to fix' : 'Lots to work on. Every rep counts!';
-    const el = screen(`<div class="ga-review">
-      <div class="ga-review-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><b>Speech Review</b></div>
-      <div class="ga-card ga-acc ga-in"><div class="ring" style="--p:0;--c:${R.accuracy >= 70 ? '#22C55E' : R.accuracy >= 50 ? '#F59E0B' : '#EF4444'}"><span id="accNum">0%</span></div>
-        <div><b>${esc(best)}</b><small>Accuracy · ${Math.round(v.durMs / 1000)} s round</small></div></div>
-      <div class="ga-card ga-in" style="--i:1;padding:12px 10px 10px"><canvas class="ga-graph" id="graph"></canvas>
-        <div class="ga-tally">${Object.entries(CLS).map(([k, c]) => `<div><i style="background:${c.color}">${c.sym}</i>${R.tally[k]} ${esc(c.name)}</div>`).join('')}</div></div>
-      <div class="ga-metrics" style="margin-top:4px">
-        <div class="ga-metric" style="--i:0"><b>${v.wpm || '—'}</b><small>words / min</small></div>
-        <div class="ga-metric" style="--i:1"><b>${v.fillers.length}</b><small>fillers</small></div>
-        <div class="ga-metric" style="--i:2"><b>${v.variety ? v.variety.toFixed(1) : '—'}</b><small>pitch variety</small></div>
-      </div>
-      <div class="ga-h">Key moments</div>
-      <div class="ga-moments">${R.moments.length ? R.moments.map((m, i) => {
-        const c = CLS[m.cls];
-        return `<div class="ga-moment" style="--i:${i}"><i style="background:${c.color}">${c.sym}</i><div style="flex:1;min-width:0"><b>${esc(m.title)}</b><small>${esc(m.text)}</small>
-          ${m.fix ? `<button class="retry" data-fix="${m.fix}">RETRY THIS SKILL</button>` : ''}</div><span class="t">${fmtT(m.t)}</span></div>`;
-      }).join('') : '<p class="ga-note">Not much to report — speak a little longer next time for a full review.</p>'}</div>
-      <div class="ga-card ga-in" style="margin-top:14px"><b style="display:block;margin-bottom:6px">Coach's tip</b><p class="ga-note" style="margin:0">${esc(tipFor(R))}</p></div>
-    </div>`, 'scroll');
-    $('[data-back]', el).addEventListener('click', () => showResultsAgain(sess));
-    el.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-fix]');
-      if (!b) return;
-      const id = b.dataset.fix;
-      sess.onClosed = () => setTimeout(() => runGame(id, { mode: 'drill', diff: 1, drill: true }), 150);
-      sess.close();
+    const fix = topIssue(R);
+    const best = bestMoment(R);
+    const accC = R.accuracy >= 70 ? '#22C55E' : R.accuracy >= 50 ? '#F59E0B' : '#EF4444';
+    const verdict = R.accuracy >= 85 ? 'Excellent delivery' : R.accuracy >= 70 ? 'A solid round' : R.accuracy >= 50 ? 'Good effort' : 'Keep going — every rep counts';
+    const pauses = v.pauses.filter((p) => p.kind === 'power').length;
+    const echoLine = best ? `Your best moment: ${best.title.toLowerCase()} at ${fmtT(best.t)}. Let's watch it.` : 'Speak a little longer next time and I can show you more.';
+    const el = screen(`<div class="ga-rv">
+      <div class="ga-rv-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+        <b>Speech Review</b><span class="ga-rv-dots"><i class="on"></i><i></i><i></i></span></div>
+      <div class="ga-rv-view"><div class="ga-rv-track">
+        <section class="ga-rv-slide">
+          <div class="ga-rv-ring"><svg viewBox="0 0 120 120"><circle class="bg" cx="60" cy="60" r="52"/><circle class="fg" cx="60" cy="60" r="52" style="stroke:${accC}"/></svg><span><b id="accNum">0%</b><small>accuracy</small></span></div>
+          <h2>${esc(verdict)}</h2>
+          <div class="ga-rv-chips"><span><b>${v.wpm || '—'}</b><small>words / min</small></span><span><b>${v.fillers.length}</b><small>fillers</small></span><span><b>${pauses}</b><small>power pauses</small></span></div>
+          <div class="ga-rv-echo">${echo(R.accuracy >= 70 ? 'happy' : '')}<p>${esc(echoLine)}</p></div>
+        </section>
+        <section class="ga-rv-slide">
+          <h2>Replay</h2>
+          <p class="ga-note">Your round, second by second. Tap a dot to see what happened.</p>
+          <canvas class="ga-rv-graph"></canvas>
+          <div class="ga-rv-cap"><p class="ga-note">Watch the line…</p></div>
+          <button class="ga-link" data-replay>↻ Watch again</button>
+        </section>
+        <section class="ga-rv-slide">
+          ${fix ? `<div class="ga-rv-fix"><span class="ic">${icon(fix.icon)}</span><small>YOUR ONE THING TO FIX</small><h2>${esc(fix.title)}</h2><p class="why">${esc(fix.why)}</p><div class="tip"><b>Try this</b><p>${esc(fix.tip)}</p></div></div>`
+            : `<div class="ga-rv-fix good"><span class="ic">${icon('crown')}</span><small>NOTHING BIG TO FIX</small><h2>Clean round!</h2><p class="why">Try a harder level or a longer round next time.</p></div>`}
+          ${R.moments.length ? `<button class="ga-more" data-more>See every moment (${R.moments.length})</button>
+          <div class="ga-moments" hidden>${R.moments.map((m, i) => {
+            const c = CLS[m.cls];
+            return `<div class="ga-moment" style="--i:${i}"><i style="background:${c.color}">${c.sym}</i><div style="flex:1;min-width:0"><b>${esc(m.title)}</b><small>${esc(m.text)}</small></div><span class="t">${fmtT(m.t)}</span></div>`;
+          }).join('')}</div>` : ''}
+        </section>
+      </div></div>
+      <div class="ga-rv-actions"><button class="ga-btn" data-nextslide>Next</button><button class="ga-link" data-done hidden>Done</button></div>
+    </div>`);
+    const track = $('.ga-rv-track', el);
+    const dots = $$('.ga-rv-dots i', el);
+    const btn = $('[data-nextslide]', el);
+    const done = $('[data-done]', el);
+    const slides = $$('.ga-rv-slide', el);
+    let idx = 0;
+    const rp = replay($('.ga-rv-graph', el), $('.ga-rv-cap', el), R);
+    function go(i) {
+      idx = clamp(i, 0, 2);
+      track.style.transform = `translateX(${-idx * 100}%)`;
+      dots.forEach((d, k) => d.classList.toggle('on', k === idx));
+      slides.forEach((sl, k) => { sl.scrollTop = 0; sl.classList.toggle('on', k === idx); });
+      if (idx === 1) rp.start(); else rp.stop();
+      btn.innerHTML = idx < 2 ? 'Next' : fix ? `${icon('mic')}Practise this · ${fix.game === 'hotseat' ? '1–2 min' : '1 min'}` : 'Done';
+      done.hidden = idx < 2 || !fix;
+      A.haptic('tick');
+    }
+    btn.addEventListener('click', () => {
+      if (idx < 2) { go(idx + 1); return; }
+      if (fix) {
+        sess.onClosed = () => setTimeout(() => runGame(fix.game, { mode: 'drill', diff: 1, drill: true, duration: 60 }), 150);
+        sess.close();
+      } else showResultsAgain(sess);
     });
-    const ring = $('.ring', el);
+    done.addEventListener('click', () => showResultsAgain(sess));
+    $('[data-back]', el).addEventListener('click', () => (idx > 0 ? go(idx - 1) : showResultsAgain(sess)));
+    $('[data-replay]', el).addEventListener('click', () => rp.start());
+    const more = $('[data-more]', el);
+    if (more) more.addEventListener('click', () => { const list = $('.ga-moments', el); list.hidden = !list.hidden; more.textContent = list.hidden ? `See every moment (${R.moments.length})` : 'Hide moments'; });
+    // Swipe between steps.
+    let sx = 0, sy = 0;
+    track.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+    track.addEventListener('touchend', (e) => {
+      const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) go(idx + (dx < 0 ? 1 : -1));
+    }, { passive: true });
+    // Accuracy ring fills up.
+    const fg = $('.ga-rv-ring .fg', el);
+    const C = 2 * Math.PI * 52;
+    fg.style.strokeDasharray = `${C}`;
+    fg.style.strokeDashoffset = `${C}`;
     const t0 = performance.now();
     (function step(now) {
-      const k = Math.min(1, (now - t0) / 900);
-      const val = Math.round(R.accuracy * A.ease.out(k));
-      ring.style.setProperty('--p', val);
-      $('#accNum', el).textContent = val + '%';
-      if (k < 1) requestAnimationFrame(step);
+      const k = Math.min(1, (now - t0) / 1000);
+      const val = R.accuracy * A.ease.out(k);
+      fg.style.strokeDashoffset = `${C * (1 - val / 100)}`;
+      $('#accNum', el).textContent = Math.round(val) + '%';
+      if (k < 1) requestAnimationFrame(step); else if (R.accuracy >= 85) A.sfx.perfect();
     })(t0);
-    drawGraph($('#graph', el), R);
+    go(0);
   }
+
+  /** The replay timeline: a playhead sweeps the round and moments pop up as it passes. */
+  function replay(cv, cap, R) {
+    const v = R.v;
+    const dur = Math.max(1000, v.durMs);
+    const pts = v.buckets.map((b) => ({ t: b.t, q: 0.45 + 0.3 * b.speak }));
+    const push = { brilliant: 0.35, great: 0.18, inaccuracy: -0.18, mistake: -0.3, blunder: -0.45 };
+    R.moments.forEach((m) => pts.forEach((p) => { const d = Math.abs(p.t - m.t); if (d < 2500) p.q += (push[m.cls] || 0) * (1 - d / 2500); }));
+    for (let k = 0; k < 2; k++) for (let i = 1; i < pts.length - 1; i++) pts[i].q = (pts[i - 1].q + pts[i].q * 2 + pts[i + 1].q) / 4;
+    const SWEEP = 4200;
+    let raf = 0, t0 = 0, sel = null, passed = new Set(), w = 0, h = 0, g = null;
+    const best = bestMoment(R);
+    const qAt = (t) => { const p = pts.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a), pts[0] || { t: 0, q: 0.5 }); return p.q; };
+    function size() {
+      w = cv.clientWidth || 320; h = cv.clientHeight || 170;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      cv.width = w * dpr; cv.height = h * dpr;
+      g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    const X = (t) => 10 + (t / dur) * (w - 20);
+    const Y = (q) => h - 18 - clamp(q, 0, 1) * (h - 36);
+    function show(m) {
+      sel = m;
+      if (!m) { cap.innerHTML = '<p class="ga-note">Nothing stood out. Speak a little longer for a full replay.</p>'; return; }
+      const c = CLS[m.cls];
+      cap.innerHTML = `<i style="background:${c.color}">${c.sym}</i><div><b>${esc(m.title)} <span>${fmtT(m.t)}</span></b><small>${esc(m.text)}</small></div>`;
+      cap.classList.remove('pop'); void cap.offsetWidth; cap.classList.add('pop');
+    }
+    function draw(tNow, playing) {
+      g.clearRect(0, 0, w, h);
+      g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(10, Y(0.5)); g.lineTo(w - 10, Y(0.5)); g.stroke();
+      // Time labels.
+      g.fillStyle = 'rgba(255,255,255,.35)'; g.font = '700 10px DM Sans, sans-serif';
+      g.textAlign = 'left'; g.fillText('0:00', 10, h - 3);
+      g.textAlign = 'right'; g.fillText(fmtT(dur), w - 10, h - 3);
+      if (pts.length > 1) {
+        // Whole line faint; the part already played bright.
+        g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(X(p.t), Y(p.q)) : g.moveTo(X(p.t), Y(p.q))));
+        g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 2; g.stroke();
+        const played = pts.filter((p) => p.t <= tNow);
+        if (played.length > 1) {
+          g.beginPath(); g.moveTo(X(played[0].t), h - 18);
+          played.forEach((p) => g.lineTo(X(p.t), Y(p.q)));
+          g.lineTo(X(played[played.length - 1].t), h - 18); g.closePath();
+          g.fillStyle = 'rgba(255,255,255,.1)'; g.fill();
+          g.beginPath(); played.forEach((p, i) => (i ? g.lineTo(X(p.t), Y(p.q)) : g.moveTo(X(p.t), Y(p.q))));
+          g.strokeStyle = '#F6F1EA'; g.lineWidth = 2.4; g.stroke();
+        }
+      }
+      R.moments.forEach((m) => {
+        if (m.t > tNow) return;
+        const c = CLS[m.cls];
+        const x = X(m.t), y = Y(qAt(m.t));
+        if (m === sel) { g.strokeStyle = c.color; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 11, 0, Math.PI * 2); g.stroke(); }
+        g.fillStyle = c.color; g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = '#0D0B14'; g.lineWidth = 2; g.stroke();
+      });
+      if (playing) {
+        const x = X(tNow);
+        g.strokeStyle = 'rgba(253,230,138,.9)'; g.lineWidth = 2;
+        g.beginPath(); g.moveTo(x, 6); g.lineTo(x, h - 18); g.stroke();
+        g.fillStyle = '#FDE68A'; g.beginPath(); g.arc(x, 6, 4, 0, Math.PI * 2); g.fill();
+      }
+    }
+    function frame(now) {
+      const k = Math.min(1, (now - t0) / SWEEP);
+      const tNow = dur * k;
+      R.moments.forEach((m) => {
+        if (m.t <= tNow && !passed.has(m)) { passed.add(m); show(m); A.sfx.tick(); if (m.cls === 'brilliant') A.haptic('success'); }
+      });
+      draw(tNow, k < 1);
+      if (k < 1) raf = requestAnimationFrame(frame);
+      else { show(best || R.moments[R.moments.length - 1] || null); draw(dur, false); }
+    }
+    cv.addEventListener('click', (e) => {
+      if (!R.moments.length) return;
+      const r = cv.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const m = R.moments.reduce((a, b) => (Math.abs(X(b.t) - x) < Math.abs(X(a.t) - x) ? b : a));
+      if (Math.abs(X(m.t) - x) < 30) { cancelAnimationFrame(raf); passed = new Set(R.moments); show(m); draw(dur, false); A.haptic('tick'); }
+    });
+    return {
+      start() { cancelAnimationFrame(raf); size(); passed = new Set(); sel = null; t0 = performance.now(); raf = requestAnimationFrame(frame); },
+      stop() { cancelAnimationFrame(raf); },
+    };
+  }
+
   function showResultsAgain(sess) {
     // Re-show a compact summary with the same buttons (results are not recomputed).
     const el = screen(`<div class="ga-results" style="--g1:${A.GAMES[sess.id].grad[0]}"><div class="ga-center">${echo('happy')}<h2>Ready for more?</h2><p>Use what you learned in your next round.</p></div>
@@ -1074,55 +1403,6 @@
     $('[data-next]', el).addEventListener('click', () => { if (sess.opts.workout) sess.opts.workout.next(sess); else sess.close(); });
   }
   const fmtT = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
-  function tipFor(R) {
-    const counts = {};
-    R.moments.forEach((m) => { if (m.fix) counts[m.fix] = (counts[m.fix] || 0) + (m.cls === 'blunder' ? 3 : m.cls === 'mistake' ? 2 : 1); });
-    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    const skill = top ? A.GAMES[top[0]].skill : A.GAMES[R.game].skill;
-    return A.SKILLS[skill].tip;
-  }
-  function drawGraph(cv, R) {
-    const w = cv.clientWidth || 320, h = cv.clientHeight || 150;
-    const dpr = Math.min(devicePixelRatio || 1, 2);
-    cv.width = w * dpr; cv.height = h * dpr;
-    const g = cv.getContext('2d');
-    g.scale(dpr, dpr);
-    const v = R.v;
-    const dur = Math.max(1000, v.durMs);
-    // Quality over time: speaking keeps it up; moments push it up or down.
-    const pts = v.buckets.map((b) => ({ t: b.t, q: 0.45 + 0.3 * b.speak }));
-    const push = { brilliant: 0.35, great: 0.18, inaccuracy: -0.18, mistake: -0.3, blunder: -0.45 };
-    R.moments.forEach((m) => pts.forEach((p) => { const d = Math.abs(p.t - m.t); if (d < 2500) p.q += (push[m.cls] || 0) * (1 - d / 2500); }));
-    for (let k = 0; k < 2; k++) for (let i = 1; i < pts.length - 1; i++) pts[i].q = (pts[i - 1].q + pts[i].q * 2 + pts[i + 1].q) / 4;
-    const X = (t) => 8 + (t / dur) * (w - 16);
-    const Y = (q) => h - 14 - clamp(q, 0, 1) * (h - 28);
-    const t0 = performance.now();
-    (function frame(now) {
-      const k = Math.min(1, (now - t0) / 1100);
-      g.clearRect(0, 0, w, h);
-      g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 1;
-      g.beginPath(); g.moveTo(8, Y(0.5)); g.lineTo(w - 8, Y(0.5)); g.stroke();
-      const n = Math.max(1, Math.floor(pts.length * k));
-      if (pts.length > 1) {
-        const grad = g.createLinearGradient(0, 0, 0, h);
-        grad.addColorStop(0, 'rgba(255,255,255,.85)'); grad.addColorStop(1, 'rgba(255,255,255,.05)');
-        g.beginPath(); g.moveTo(X(pts[0].t), h - 14);
-        for (let i = 0; i < n; i++) g.lineTo(X(pts[i].t), Y(pts[i].q));
-        g.lineTo(X(pts[n - 1].t), h - 14); g.closePath(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill();
-        g.beginPath();
-        for (let i = 0; i < n; i++) i ? g.lineTo(X(pts[i].t), Y(pts[i].q)) : g.moveTo(X(pts[i].t), Y(pts[i].q));
-        g.strokeStyle = '#F6F1EA'; g.lineWidth = 2.2; g.stroke();
-      }
-      R.moments.forEach((m) => {
-        if (m.t > dur * k) return;
-        const c = CLS[m.cls];
-        const near = pts.reduce((a, p) => (Math.abs(p.t - m.t) < Math.abs(a.t - m.t) ? p : a), pts[0] || { t: 0, q: 0.5 });
-        g.fillStyle = c.color; g.beginPath(); g.arc(X(m.t), Y(near.q), 5.5, 0, Math.PI * 2); g.fill();
-        g.strokeStyle = '#0D0B14'; g.lineWidth = 2; g.stroke();
-      });
-      if (k < 1) requestAnimationFrame(frame);
-    })(t0);
-  }
 
   /* ───────────────────────── Daily Workout ───────────────────────── */
   const SKILL_GAME = { presence: 'audience', variety: 'flight', pauses: 'pause', fluency: 'mines', pace: 'racer', impromptu: 'hotseat', vocabulary: 'forge' };
@@ -1143,10 +1423,10 @@
         sess.close();
         return;
       }
-      sess.onClosed = () => setTimeout(() => runGame(plan.games[plan.index], { mode: 'workout', diff: 1, workout: plan, duration: 40 }), 120);
+      sess.onClosed = () => setTimeout(() => runGame(plan.games[plan.index], { mode: 'workout', diff: 1, workout: plan, duration: A.ROUND.workout }), 120);
       sess.close();
     };
-    runGame(games[0], { mode: 'workout', diff: 1, workout: plan, duration: 40 });
+    runGame(games[0], { mode: 'workout', diff: 1, workout: plan, duration: A.ROUND.workout });
   }
   async function workoutDone() {
     A.confetti(1); A.sfx.cheer(); A.haptic('celebrate');
@@ -1277,7 +1557,8 @@
       if (r.boards) S.boards = r.boards;
       S.lastSync = Date.now();
       save(true);
-      if (tab === 'leagues') renderLeagues();
+      openPages.forEach((p) => p.render());
+      renderTop();
       if (S.queue.length) scheduleSync();
     } catch (e) {
       if (e.code === 'UNAUTHENTICATED') { S.account = null; save(true); toast('Please sign in again to keep syncing.'); }
@@ -1301,7 +1582,7 @@
   }
   function avatarSheet() {
     const s = sheet(`<h2>Pick your avatar</h2><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0">${AVATARS.map((a) => `<button class="ga-avatar" style="width:100%;height:auto;aspect-ratio:1;font-size:34px" data-av="${a}">${a}</button>`).join('')}</div>`);
-    s.el.addEventListener('click', (e) => { const b = e.target.closest('[data-av]'); if (!b) return; S.profile.avatar = b.dataset.av; save(); A.haptic('click'); s.close(); renderProfile(); scheduleSync(); });
+    s.el.addEventListener('click', (e) => { const b = e.target.closest('[data-av]'); if (!b) return; S.profile.avatar = b.dataset.av; save(); A.haptic('click'); s.close(); renderAll(); scheduleSync(); });
   }
   function cardsSheet() {
     sheet(`<h2>Word collection</h2><p class="ga-note">Forge words in Word Forge by using them out loud.</p>
@@ -1318,15 +1599,13 @@
   }
 
   /* ───────────────────────── events ───────────────────────── */
-  function renderAll() { renderTop(); showTabSilently(); }
-  function showTabSilently() { ({ home: renderHome, journey: renderJourney, leagues: renderLeagues, profile: renderProfile })[tab](); }
-
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-tab],[data-tab-go],[data-act],[data-game],[data-node],[data-set],[data-seg] button,[data-skill]');
+    const t = e.target.closest('[data-tab],[data-tab-go],[data-act],[data-game],[data-node],[data-chapter],[data-set],[data-seg] button,[data-skill]');
     if (!t) return;
     if (t.dataset.tab || t.dataset.tabGo) { A.haptic('tick'); showTab(t.dataset.tab || t.dataset.tabGo); return; }
     if (t.dataset.game) { A.haptic('click'); runGame(t.dataset.game, { mode: 'free', diff: 1 }); return; }
     if (t.dataset.node) { A.haptic('click'); openNode(t.dataset.node); return; }
+    if (t.dataset.chapter) { const ci = +t.dataset.chapter; if (A.Cine) A.Cine.chapter(A.JOURNEY[ci], ci); return; }
     if (t.dataset.skill) { skillSheet(t.dataset.skill); return; }
     if (t.dataset.set) {
       const k = t.dataset.set;
@@ -1347,7 +1626,9 @@
       case 'micdrop': A.haptic('click'); startMicDrop(); break;
       case 'continue': { const c = currentChapter(); if (c.next) openNode(c.next.id); else showTab('journey'); break; }
       case 'streak': streakSheet(); break;
-      case 'profile-tab': showTab('profile'); break;
+      case 'quests': questSheet(); break;
+      case 'profile': case 'profile-tab': page('profile'); break;
+      case 'leagues': page('leagues'); break;
       case 'signup': signup(); break;
       case 'signout': S.account = null; S.league = null; save(true); renderAll(); toast('Signed out. Your progress stays on this phone.'); break;
       case 'avatar': avatarSheet(); break;
@@ -1356,6 +1637,15 @@
       default: break;
     }
   });
+  function questSheet() {
+    ensureQuests();
+    sheet(`<h2 style="margin:0 0 4px">Daily quests</h2><p class="ga-note" style="margin:0 0 12px">Finish all three for a chest: +30 XP and a streak freeze.</p>
+      ${S.quests.list.map((q) => {
+        const d = questDef(q.id); const pct = Math.min(100, Math.round(q.prog / d.goal * 100));
+        return `<div class="ga-quest ${q.done ? 'done' : ''}" style="margin-bottom:10px"><small>${q.done ? '✓ ' : ''}${esc(d.text)}</small><div class="ga-qbar"><i style="width:${pct}%"></i></div></div>`;
+      }).join('')}
+      <div class="ga-unlock" style="margin-top:6px"><span class="bd">${icon('chest')}</span><span><b>${S.quests.chest ? 'Chest opened today' : 'Quest chest'}</b><small>${S.quests.chest ? 'New quests tomorrow' : 'Unlocks when all three are done'}</small></span></div>`);
+  }
   function leave() {
     if (history.length > 1 && document.referrer) history.back();
     else location.href = '/';
@@ -1377,7 +1667,7 @@
     applyPrefs();
     checkStreak();
     ensureQuests();
-    showTab('home');
+    renderHome();
     renderTop();
     A.send('bar', { color: 'rgb(13, 11, 20)' });
     A.send('ready');

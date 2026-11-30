@@ -8,27 +8,29 @@
 
   A.games.hotseat = {
     how(o) {
-      if (o.boss === 'blank') return ['No preparation. The topic appears and the clock starts.', 'Silence feeds <b>the fog</b>. Fillers thicken it.', 'Keep talking to push the fog back.', 'Survive 45 seconds without the fog filling the screen!'];
-      if (o.mode === 'micdrop') return ['Everyone gets the same prompt today.', 'You get a few seconds to think, then 60 seconds to speak.', 'When you see <b>"Land it"</b>, wrap up cleanly.', 'Share your result grid with friends!'];
-      return ['Spin the wheel for a surprise topic.', 'Think for a few seconds, then speak for a minute.', 'Watch for <b>curveball</b> cards — adapt on the fly!', 'When it says <b>"Land it"</b>, finish strong and stop.'];
+      if (o.boss === 'blank') return ['No preparation. The topic appears and the clock starts.', 'Silence feeds <b>the fog</b> and fillers thicken it. Keep talking to push it back.', 'Survive 60 seconds without the fog filling the screen!'];
+      if (o.mode === 'micdrop') return ['Everyone gets the same prompt today. Think for a few seconds.', 'Speak like a real Table Topic: <b>green light at 1:00</b>, red at 2:00.', 'Stop any time after green. Then share your result grid!'];
+      return ['Spin the wheel for a surprise topic, then think for a few seconds.', 'Speak like a real Table Topic: <b>green light at 1:00</b>, yellow 1:30, red 2:00.', 'Adapt to <b>curveball</b> cards. Finish any time after green — just pause to end.'];
     },
     create(api) {
       const o = api.opts;
       const blank = o.boss === 'blank';
       const micdrop = o.mode === 'micdrop';
-      const dur = (o.duration || (blank ? 45 : micdrop ? 60 : o.diff === 1 ? 45 : 60)) * 1000;
+      // Table Topics timing: green at 1:00, yellow at 1:30, red at 2:00.
+      const GREEN = 60000, YELLOW = 90000, RED = 120000;
+      const dur = blank ? 60000 : RED;
       const prep = blank ? 0 : micdrop ? 8000 : o.diff >= 2 ? 6000 : 10000;
       const topic = o.topic || A.pick(A.TOPICS, api.rng);
       const S = {
         phase: blank ? 'reveal' : micdrop ? 'reveal' : 'spin', p0: performance.now(), spin: 0, spinV: 0, t: 0, startT: 0, speakT0: 0,
-        cards: [], landAt: dur - 10000, landed: false, landShown: false, fog: 0, over: false, lv: 0, lights: 0, moments: [],
+        cards: [], landed: false, landShown: false, redShown: false, fog: 0, over: false, lv: 0, lights: 0, moments: [], early: false,
         curves: [], frames: [], fillers: [], ripples: [], flash: 0,
       };
       const parts = new A.Particles(120);
       const r = api.rng;
       if (!blank && !micdrop) {
         const pool = A.shuffle(A.CURVEBALLS, r);
-        S.curves = [{ at: dur * 0.33, c: pool[0] }, { at: dur * 0.62, c: pool[1] }];
+        S.curves = [{ at: 30000, c: pool[0] }, { at: 52000, c: pool[1] }];
         if (o.mode === 'workout') S.curves = [S.curves[0]];
       }
       let readyBtn = null;
@@ -54,7 +56,8 @@
         S.phase = 'speak';
         api.voice.startRound();
         S.speakT0 = performance.now();
-        api.hud.prompt(`<span style="font-size:19px">${A.esc(topic)}</span>`, 'SPEAK NOW');
+        const pr = api.hud.prompt(`<span style="font-size:19px">${A.esc(topic)}</span>`, 'SPEAK NOW');
+        pr.classList.add('focus'); // right above the orb: one place to look
         api.lockMic(false);
         api.sfx.beep(true); api.haptic('heavy');
         const tb = api.root.querySelector('.ga-timer');
@@ -94,12 +97,20 @@
           }
         }
         // Land it.
-        if (!blank && !S.landShown && L.t >= S.landAt) { S.landShown = true; api.hud.card(A.LAND_IT.text, 'WRAP UP', 1800); }
-        if (S.landShown && !L.speaking && L.silenceMs > 1500 && L.t > S.landAt + 2500) {
-          S.landed = L.t <= dur + 4000;
-          if (S.landed) { api.hud.float('Clean landing! 🛬', '#86EFAC', 36); api.sfx.perfect(); api.haptic('success'); }
-          finish(false);
-          return;
+        if (!blank) {
+          if (!S.greenShown && L.t >= GREEN) { S.greenShown = true; api.hud.float('Green light! Finish whenever you\'re ready', '#86EFAC', 30); api.sfx.good(); api.haptic('success'); }
+          if (!S.landShown && L.t >= YELLOW) { S.landShown = true; api.hud.card('Start wrapping up', 'YELLOW LIGHT', 1600); }
+          if (!S.redShown && L.t >= RED) { S.redShown = true; api.hud.card(A.LAND_IT.text, 'RED LIGHT', 1600); }
+          // After green, a clear pause ends your speech, like stepping off stage.
+          if (L.t >= GREEN && !L.speaking && L.silenceMs > 1800) {
+            S.landed = L.t <= RED + 3000;
+            if (S.landed) { api.hud.float('Clean landing! 🛬', '#86EFAC', 36); api.sfx.perfect(); api.haptic('success'); }
+            finish(false);
+            return;
+          }
+          // Stopped well before the green light.
+          if (L.t < GREEN && L.t > 15000 && !L.speaking && L.silenceMs > 7000) { S.early = true; finish(false); return; }
+          if (L.t >= RED + 15000) { finish(false); return; }
         }
         // The Blank Mind's fog.
         if (blank) {
@@ -107,7 +118,7 @@
           else if (L.silenceMs > 800) S.fog = Math.min(1, S.fog + 0.0065);
           if (S.fog >= 1) { finish(true); return; }
         }
-        if (L.t >= (blank ? dur : dur + 5000)) finish(false);
+        if (blank && L.t >= dur) finish(false);
       });
 
       function update(dt) {
@@ -126,11 +137,10 @@
           api.hud.score(Math.max(0, Math.ceil(left / 1000)) + 's', 'THINK');
           if (left <= 0) beginSpeak();
         } else if (S.phase === 'speak' && !S.over) {
-          api.hud.timer(1 - S.t / dur);
-          const sec = Math.max(0, Math.ceil((dur - S.t) / 1000));
-          api.hud.score(blank ? Math.round((1 - S.fog) * 100) + '%' : sec + 's', blank ? 'CLARITY' : 'LEFT');
-          const f = S.t / dur;
-          S.lights = f >= 0.9 ? 3 : f >= 0.75 ? 2 : f >= 0.5 ? 1 : 0;
+          api.hud.timer(blank ? 1 - S.t / dur : Math.max(0, 1 - S.t / RED));
+          const el = Math.floor(S.t / 1000);
+          api.hud.score(blank ? Math.round((1 - S.fog) * 100) + '%' : `${Math.floor(el / 60)}:${String(el % 60).padStart(2, '0')}`, blank ? 'CLARITY' : 'TIME');
+          S.lights = blank ? 0 : S.t >= RED ? 3 : S.t >= YELLOW ? 2 : S.t >= GREEN ? 1 : 0;
         }
         parts.update(dt);
       }
@@ -156,7 +166,7 @@
         // a ring for the time used and contest timing lights.
         if (S.phase === 'speak') {
           const now = performance.now();
-          const cx = w / 2, cy = h * 0.57, R = Math.min(w * 0.36, h * 0.17);
+          const cx = w / 2, cy = h * 0.6, R = Math.min(w * 0.36, h * 0.17);
           const f = A.clamp(S.t / dur, 0, 1);
           const ringCol = blank ? '#E2E8F0' : ['#22C55E', '#22C55E', '#FACC15', '#EF4444'][S.lights];
           g.lineCap = 'round';
@@ -245,8 +255,14 @@
         if (S.over) return;
         S.over = true;
         const v = api.voice.summary() || { speakMs: 0, durMs: 1, fillers: [], pauses: [], variety: 0, wpm: 0 };
-        const speakPhase = Math.max(1, Math.min(v.durMs, blank ? dur : dur + 5000));
+        const speakPhase = Math.max(1, blank ? Math.min(v.durMs, dur) : v.durMs);
         const coverage = v.speakMs / speakPhase;
+        const spoke = S.t;
+        if (!blank) {
+          if (S.landed && spoke >= GREEN) S.moments.push({ t: spoke, cls: 'great', title: 'Landed within the lights', text: `You finished at ${Math.floor(spoke / 60000)}:${String(Math.floor(spoke / 1000) % 60).padStart(2, '0')}, between green and red. That's contest timing.` });
+          else if (S.early) S.moments.push({ t: spoke, cls: 'mistake', title: 'Stopped before the green light', text: 'Aim for at least a minute. Add an example or a story to fill it.', fix: 'hotseat', kind: 'dead' });
+          else if (spoke > RED + 3000) S.moments.push({ t: RED, cls: 'inaccuracy', title: 'Ran past the red light', text: 'When the red light shows, finish your sentence and stop.' });
+        }
         const fpm = v.fillers.length / Math.max(0.25, v.speakMs / 60000);
         const wpm = v.wpm || 0;
         const paceOk = wpm >= 110 && wpm <= 180 ? 1 : wpm >= 90 && wpm <= 205 ? 0.5 : 0;
@@ -259,16 +275,18 @@
         score = Math.round(score);
         const win = blank ? !lostToFog : false;
         let stars = score >= 850 ? 3 : score >= 700 ? 2 : score >= 500 ? 1 : 0;
+        if (S.early) stars = Math.min(stars, 1);
         if (blank) stars = win ? (S.fog < 0.3 ? 3 : S.fog < 0.6 ? 2 : 1) : 0;
+        if (win) api.slowmo(1200);
         const sq = (good, ok) => (good ? '🟩' : ok ? '🟨' : '🟥');
         const grid = sq(v.fillers.length === 0, v.fillers.length <= 2) + sq(paceOk === 1, paceOk > 0) + sq(power >= 2, power >= 1) + sq(v.variety >= 2, v.variety >= 1.3) + sq(S.landed, coverage > 0.6);
         const tg = o.target || {};
-        const goalMet = (tg.coverage ? coverage * 100 >= tg.coverage : true) && (tg.curveballs ? handled >= tg.curveballs : true);
+        const goalMet = (tg.coverage ? coverage * 100 >= tg.coverage : true) && (tg.curveballs ? handled >= tg.curveballs : true) && (tg.minSecs ? spoke >= tg.minSecs * 1000 : true);
         const res = {
           score, stars, win, goalMet, grid, allCurveballs: shown.length >= 2 && handled === shown.length,
           title: micdrop ? `Mic Drop #${A.micdropNum()}` : blank ? 'The Blank Mind' : 'Hot Seat',
           metrics: blank ? [{ label: 'fog cleared', value: Math.round((1 - S.fog) * 100) + '%' }, { label: 'talk time', value: Math.round(coverage * 100) + '%' }, { label: 'fillers', value: v.fillers.length }]
-            : [{ label: 'talk time', value: Math.round(coverage * 100) + '%' }, { label: 'fillers', value: v.fillers.length }, { label: micdrop ? 'your grid' : 'curveballs', value: micdrop ? grid : `${handled}/${shown.length || 0}` }],
+            : [{ label: 'spoke for', value: `${Math.floor(spoke / 60000)}:${String(Math.floor(spoke / 1000) % 60).padStart(2, '0')}` }, { label: 'fillers', value: v.fillers.length }, { label: micdrop ? 'your grid' : 'curveballs', value: micdrop ? grid : `${handled}/${shown.length || 0}` }],
           skills: { impromptu: A.clamp(coverage, 0, 1) * 0.6 + curveS * 0.4, fluency: A.clamp(1 - fpm / 8, 0, 1), pace: paceOk },
           moments: S.moments,
         };

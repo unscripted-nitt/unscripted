@@ -17,23 +17,15 @@
     <div class="ga-brand"><span class="ga-brand-mic"></span><b>ARENA</b></div>
     <div class="ga-top-chips">
       <button class="ga-chip ga-chip-streak" data-act="streak" aria-label="Streak"><i class="ga-flame"></i><b id="topStreak">0</b></button>
-      <button class="ga-chip ga-chip-xp" data-act="profile-tab" aria-label="Level"><i class="ga-bolt"></i><b id="topLevel">1</b></button>
+      <button class="ga-chip ga-chip-xp" data-act="profile" aria-label="Level"><i class="ga-bolt"></i><b id="topLevel">1</b></button>
+      <button class="ga-chip ga-chip-league" data-act="leagues" aria-label="Leagues"><span id="topLeague"></span></button>
+      <button class="ga-chip ga-chip-me" data-act="profile" aria-label="Me"><span id="topAvatar">🙂</span></button>
     </div>
   </header>
 
   <main class="ga-views">
-    <section class="ga-view" data-view="home"></section>
-    <section class="ga-view" data-view="journey"></section>
-    <section class="ga-view" data-view="leagues"></section>
-    <section class="ga-view" data-view="profile"></section>
+    <section class="ga-view on" data-view="home"></section>
   </main>
-
-  <nav class="ga-tabs">
-    <button class="ga-tab" data-tab="home"><i class="ga-ti ga-ti-home"></i><span>Play</span></button>
-    <button class="ga-tab" data-tab="journey"><i class="ga-ti ga-ti-map"></i><span>Journey</span></button>
-    <button class="ga-tab" data-tab="leagues"><i class="ga-ti ga-ti-trophy"></i><span>Leagues</span></button>
-    <button class="ga-tab" data-tab="profile"><i class="ga-ti ga-ti-me"></i><span>Me</span></button>
-  </nav>
 </div>
 
 <div class="ga-layer" id="layer" hidden></div>
@@ -42,6 +34,8 @@
 <script src="/app/arena/engine.js"></script>
 <script src="/app/arena/analyzer.js"></script>
 <script src="/app/arena/content.js"></script>
+<script src="/app/arena/cine.js"></script>
+<script src="/app/arena/previews.js"></script>
 <script src="/app/arena/arena.js"></script>
 </body>
 </html>

@@ -21,30 +21,40 @@
     return out.filter((p) => p.text);
   }
   const syllables = (t) => (t.toLowerCase().match(/[aeiouy]+/g) || []).length;
+  const hexA = (c, a) => { const n = parseInt(c.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
 
   A.games.pause = {
     how(o) {
       if (o.boss === 'clock') return ['Talk about the topic for <b>exactly 60 seconds</b>.', 'The clock is visible for the first 30 seconds…', '…then it hides. Trust your sense of time.', 'Stop talking when you think you hit 60. Finish within 3 seconds to win!'];
-      return ['Read the script one phrase at a time.', 'At each <b>❙</b> mark, pause briefly (about half a second).', 'At each <b>❙❙</b> mark, hold a <b>dramatic pause</b> (about a second).', 'Land the pause in the green zone for a PERFECT!'];
+      return ['Read the script out loud, one phrase at a time.', 'At each <b>❙</b> gate, pause briefly. At <b>❙❙</b>, hold a <b>dramatic pause</b>.', 'The gate fills while you hold. Start again when it glows for a PERFECT!'];
     },
     create(api) {
       if (api.opts.boss === 'clock') return clockGame(api);
       const o = api.opts;
-      const dur = (o.duration || (o.diff === 1 ? 50 : 70)) * 1000;
+      const dur = (o.duration || 120) * 1000;
       const scripts = A.shuffle(A.PAUSE_SCRIPTS, api.rng);
       const S = { t: 0, script: 0, phrases: [], i: 0, state: 'await', speakStart: 0, pauseStart: 0, combo: 0, best: 0, score: 0, perfect: 0, good: 0, miss: 0, judged: 0, over: false, lv: 0, ringFlash: 0, flashColor: '#A78BFA', moments: [] };
       const parts = new A.Particles(120);
       const panel = document.createElement('div');
       panel.className = 'gp-panel';
-      panel.innerHTML = '<div class="gp-script"></div><div class="gp-combo"></div>';
-      panel.style.cssText = 'position:absolute;left:14px;right:14px;top:calc(64px + env(safe-area-inset-top));z-index:3;';
+      panel.innerHTML = '<div class="gp-script"></div><div class="gp-hint"></div><div class="gp-combo"></div>';
+      // The script sits at eye level and the pause feedback happens inside it,
+      // so there is only one place to look.
+      panel.style.cssText = 'position:absolute;left:14px;right:14px;top:27%;z-index:3;';
       api.root.appendChild(panel);
       const style = document.createElement('style');
-      style.textContent = `.gp-script{padding:16px 16px 14px;border-radius:22px;background:rgba(14,10,26,.7);border:1px solid rgba(255,255,255,.1);font-weight:800;font-size:20px;line-height:1.55;text-align:center;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-        .gp-p{color:rgba(255,255,255,.38);transition:color .2s,text-shadow .2s}.gp-p.cur{color:#fff;text-shadow:0 0 18px rgba(167,139,250,.9)}.gp-p.done{color:rgba(255,255,255,.62)}
-        .gp-m{display:inline-block;margin:0 6px;padding:0 6px;border-radius:8px;font-size:14px;font-weight:900;color:#C4B5FD;background:rgba(167,139,250,.16);vertical-align:2px}
-        .gp-m.long{color:#F5D0FE;background:rgba(232,121,249,.2)}.gp-m.perfect{background:#8B5CF6;color:#fff}.gp-m.good{background:#3B82F6;color:#fff}.gp-m.miss{background:#7F1D1D;color:#FCA5A5}
-        .gp-combo{text-align:center;margin-top:10px;font-weight:900;font-size:15px;color:#C4B5FD;letter-spacing:.08em;min-height:22px}`;
+      style.textContent = `.gp-script{padding:20px 16px 18px;border-radius:24px;background:rgba(14,10,26,.62);border:1px solid rgba(255,255,255,.1);font-weight:800;font-size:23px;line-height:1.7;text-align:center;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+        .gp-p{color:rgba(255,255,255,.34);transition:color .2s,text-shadow .2s}.gp-p.cur{color:#fff;text-shadow:0 0 18px rgba(167,139,250,.9)}.gp-p.done{color:rgba(255,255,255,.6)}
+        .gp-m{--k:0;position:relative;display:inline-grid;place-items:center;width:34px;height:34px;margin:0 6px;border-radius:50%;font-size:13px;font-weight:900;color:#E9D5FF;vertical-align:-8px;
+          background:radial-gradient(circle,#1C1233 55%,transparent 57%),conic-gradient(#fff calc(var(--k)*100%),rgba(167,139,250,.25) 0);transition:transform .15s}
+        .gp-m.long{width:40px;height:40px;color:#F5D0FE}
+        .gp-m.next{box-shadow:0 0 0 3px rgba(167,139,250,.35)}
+        .gp-m.hold{transform:scale(1.15)}
+        .gp-m.ready{background:radial-gradient(circle,#6D28D9 55%,transparent 57%),conic-gradient(#C4B5FD calc(var(--k)*100%),rgba(167,139,250,.25) 0);box-shadow:0 0 22px #A78BFA}
+        .gp-m.perfect{background:#8B5CF6;color:#fff;animation:gpPop .4s}.gp-m.good{background:#3B82F6;color:#fff;animation:gpPop .4s}.gp-m.miss{background:#7F1D1D;color:#FCA5A5;animation:gpShake .35s}
+        @keyframes gpPop{50%{transform:scale(1.45)}}@keyframes gpShake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+        .gp-hint{text-align:center;margin-top:12px;font-weight:900;font-size:14px;letter-spacing:.12em;color:rgba(255,255,255,.7);min-height:20px}
+        .gp-combo{text-align:center;margin-top:4px;font-weight:900;font-size:15px;color:#C4B5FD;letter-spacing:.08em;min-height:22px}`;
       api.root.appendChild(style);
 
       function loadScript() {
@@ -55,10 +65,17 @@
       function renderScript() {
         $('.gp-script', panel).innerHTML = S.phrases.map((p, k) => {
           const cls = k < S.i ? 'done' : k === S.i ? 'cur' : '';
-          const mark = p.pause === 'end' ? '' : `<span class="gp-m ${p.pause === 'long' ? 'long' : ''} ${p.res || ''}">${p.pause === 'long' ? '❙❙' : '❙'}</span>`;
+          const mark = p.pause === 'end' ? '' : `<span class="gp-m ${p.pause === 'long' ? 'long' : ''} ${p.res || ''} ${k === S.i ? 'next' : ''}" data-k="${k}">${p.pause === 'long' ? '❙❙' : '❙'}</span>`;
           return `<span class="gp-p ${cls}">${A.esc(p.text)}</span>${mark}`;
         }).join(' ');
         $('.gp-combo', panel).textContent = S.combo >= 2 ? `COMBO ×${S.combo}` : '';
+      }
+      const gateEl = () => panel.querySelector(`.gp-m[data-k="${S.i}"]`);
+      function gatePos() {
+        const el = gateEl();
+        if (!el) return [api.root.clientWidth / 2, api.root.clientHeight * 0.4];
+        const a = el.getBoundingClientRect(), b = api.root.getBoundingClientRect();
+        return [a.left - b.left + a.width / 2, a.top - b.top + a.height / 2];
       }
       const $ = (s, r) => r.querySelector(s);
 
@@ -73,21 +90,25 @@
           res = elapsed >= w.perfect[0] && elapsed <= w.perfect[1] ? 'perfect' : elapsed >= w.good[0] && elapsed <= w.good[1] ? 'good' : 'miss';
         }
         p.res = res;
-        const cx = api.root.clientWidth / 2, cy = api.root.clientHeight * 0.66;
+        const [cx, cy] = gatePos();
         if (res === 'perfect') {
           S.perfect++; S.combo++; S.score += Math.round(100 * (1 + S.combo * 0.1));
-          api.hud.float('PERFECT!', '#C4B5FD', 58); api.sfx.perfect(); api.haptic('success');
+          api.hud.float('PERFECT!', '#C4B5FD', 20); api.sfx.perfect(); api.haptic('success');
           parts.burst(cx, cy, { n: 26, colors: ['#C4B5FD', '#F5D0FE', '#FFFFFF', '#818CF8'], speed: 240, shape: 'star', size: 4 });
           S.flashColor = '#A78BFA'; S.ringFlash = 1;
-          if (p.pause === 'long') S.moments.push({ t: S.t * 1000, cls: 'brilliant', title: 'Perfect dramatic pause', text: 'You held the silence with confidence. That\'s how you make a line land.' });
+          if (p.pause === 'long') {
+            S.moments.push({ t: S.t * 1000, cls: 'brilliant', title: 'Perfect dramatic pause', text: 'You held the silence with confidence. That\'s how you make a line land.' });
+            // Nailed a dramatic pause: time slows for a moment (not too often).
+            if (S.t - (S.lastSlow || -99) > 10) { S.lastSlow = S.t; api.slowmo(1200); }
+          }
         } else if (res === 'good') {
           S.good++; S.combo++; S.score += Math.round(60 * (1 + S.combo * 0.1));
-          api.hud.float('GOOD', '#93C5FD', 58); api.sfx.good(); api.haptic('click');
+          api.hud.float('GOOD', '#93C5FD', 20); api.sfx.good(); api.haptic('click');
           S.flashColor = '#60A5FA'; S.ringFlash = 1;
         } else {
           S.miss++; S.combo = 0;
           const txt = kind === 'rushed' ? 'RUSHED' : kind === 'long' ? 'TOO LONG' : elapsed < WIN[p.pause].good[0] ? 'TOO SHORT' : 'TOO LONG';
-          api.hud.float(txt, '#FCA5A5', 58); api.sfx.miss(); api.haptic('heavy');
+          api.hud.float(txt, '#FCA5A5', 20); api.sfx.miss(); api.haptic('heavy');
           S.flashColor = '#EF4444'; S.ringFlash = 1;
           if (kind === 'rushed') S.moments.push({ t: S.t * 1000, cls: 'inaccuracy', title: 'Rushed through a pause', text: 'You kept going where a pause was marked. Stop, breathe, then continue.', fix: 'pause' });
         }
@@ -128,7 +149,12 @@
         if (!p) return;
         if (S.state === 'speaking' && p.pause !== 'end') {
           const expect = syllables(p.text) / 4.0 + 0.9;
-          if ((L.t - S.speakStart) / 1000 > expect * 1.9) { judge('rushed'); S.speakStart = L.t; }
+          // During the warm-up a rushed pause just moves you on, without a miss.
+          if ((L.t - S.speakStart) / 1000 > expect * 1.9) {
+            if (L.t < api.warmMs) { S.i++; if (S.i >= S.phrases.length) { S.script++; loadScript(); } else renderScript(); }
+            else judge('rushed');
+            S.speakStart = L.t;
+          }
         }
         if (S.state === 'pausing') {
           const el = (L.t - S.pauseStart) / 1000;
@@ -139,8 +165,27 @@
       function update(dt) {
         if (S.over) return;
         api.hud.timer(1 - (S.t * 1000) / dur);
-        if (S.t * 1000 >= dur) finish();
+        if (S.t * 1000 >= dur) api.wrapUp(finish);
         S.ringFlash = Math.max(0, S.ringFlash - dt * 2.2);
+        // The gate you're at fills while you hold the pause, and glows when it's time to go on.
+        const p = S.phrases[S.i];
+        const el = gateEl();
+        const hint = $('.gp-hint', panel);
+        if (p && el) {
+          if (S.state === 'pausing') {
+            const w = WIN[p.pause];
+            const elap = Math.max(0, S.t - S.pauseStart / 1000);
+            el.style.setProperty('--k', Math.min(1, elap / w.perfect[0]).toFixed(3));
+            el.classList.add('hold');
+            const ready = elap >= w.perfect[0] && elap <= w.perfect[1];
+            el.classList.toggle('ready', ready);
+            hint.textContent = ready ? 'NOW — GO ON' : elap > w.perfect[1] ? 'KEEP GOING!' : 'HOLD…';
+          } else {
+            el.style.setProperty('--k', '0');
+            el.classList.remove('hold', 'ready');
+            hint.textContent = p.pause === 'end' ? 'FINISH THE LINE' : 'SPEAK…';
+          }
+        }
         parts.update(dt);
       }
       function draw(g, w, h, time) {
@@ -157,36 +202,12 @@
           }
           g.stroke();
         }
-        // The pause ring.
-        const cx = w / 2, cy = h * 0.66, R = Math.min(w, h) * 0.2;
-        const p = S.phrases[S.i];
-        g.lineCap = 'round';
-        g.strokeStyle = 'rgba(255,255,255,.1)'; g.lineWidth = 16;
-        g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.stroke();
-        const maxT = p && p.pause === 'long' ? 3 : 1.8;
-        const a0 = -Math.PI / 2;
-        if (p && p.pause !== 'end') {
-          const w2 = WIN[p.pause];
-          const arc = (t0, t1, color, lw) => { g.strokeStyle = color; g.lineWidth = lw; g.beginPath(); g.arc(cx, cy, R, a0 + (t0 / maxT) * Math.PI * 2, a0 + (Math.min(t1, maxT) / maxT) * Math.PI * 2); g.stroke(); };
-          arc(w2.good[0], w2.good[1], 'rgba(96,165,250,.35)', 16);
-          arc(w2.perfect[0], w2.perfect[1], 'rgba(167,139,250,.75)', 16);
+        // A soft glow behind the script while you hold a pause.
+        if (S.state === 'pausing' || S.ringFlash > 0) {
+          const gl = g.createRadialGradient(w / 2, h * 0.4, 10, w / 2, h * 0.4, w * 0.8);
+          gl.addColorStop(0, S.ringFlash > 0 ? hexA(S.flashColor, 0.25 * S.ringFlash) : 'rgba(167,139,250,.12)'); gl.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = gl; g.fillRect(0, 0, w, h);
         }
-        let label = 'SPEAK', sub = p ? (p.pause === 'long' ? 'then a dramatic pause' : p.pause === 'short' ? 'then a short pause' : 'last line') : '';
-        if (S.state === 'pausing' && p) {
-          const el = Math.max(0, S.t - S.pauseStart / 1000);
-          g.strokeStyle = '#FFFFFF'; g.lineWidth = 8;
-          g.beginPath(); g.arc(cx, cy, R, a0, a0 + (Math.min(el, maxT) / maxT) * Math.PI * 2); g.stroke();
-          const hx = cx + Math.cos(a0 + (Math.min(el, maxT) / maxT) * Math.PI * 2) * R, hy = cy + Math.sin(a0 + (Math.min(el, maxT) / maxT) * Math.PI * 2) * R;
-          g.fillStyle = '#fff'; g.beginPath(); g.arc(hx, hy, 9, 0, Math.PI * 2); g.fill();
-          label = 'HOLD…'; sub = el.toFixed(1) + ' s';
-        }
-        if (S.ringFlash > 0) {
-          g.globalAlpha = S.ringFlash; g.strokeStyle = S.flashColor; g.lineWidth = 16 + 24 * (1 - S.ringFlash);
-          g.beginPath(); g.arc(cx, cy, R + 14 * (1 - S.ringFlash), 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
-        }
-        g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.font = '900 30px DM Sans, sans-serif'; g.fillText(label, cx, cy - 8);
-        g.fillStyle = 'rgba(255,255,255,.6)'; g.font = '800 14px DM Sans, sans-serif'; g.fillText(sub, cx, cy + 22);
         parts.draw(g);
       }
       function finish() {
@@ -218,7 +239,10 @@
   function clockGame(api) {
     const topic = A.pick(A.TOPICS, api.rng);
     const S = { t: 0, over: false, lastEnd: 0, spoke: 0, lv: 0, hid: false };
-    api.hud.prompt(A.esc(topic), 'TALK FOR EXACTLY 60 SECONDS');
+    const top = document.createElement('div');
+    top.className = 'ga-topic';
+    top.innerHTML = `<small>TALK FOR EXACTLY 60 SECONDS ABOUT</small><span>${A.esc(topic)}</span>`;
+    api.root.appendChild(top);
     api.hud.hideTimer();
     const parts = new A.Particles(80);
     const offFrame = api.onFrame((L) => {
@@ -271,6 +295,7 @@
       const end = S.lastEnd || S.t;
       const off = Math.abs(end - 60);
       const win = off <= 3;
+      if (win) api.slowmo(1200);
       const stars = off <= 1 ? 3 : off <= 2 ? 2 : off <= 3 ? 1 : 0;
       const v = api.voice.summary() || {};
       api.end({
@@ -282,6 +307,6 @@
       });
     }
     const stage = api.stage({ update, draw });
-    return { start() { stage.start(); }, stop() { offFrame(); stage.stop(); } };
+    return { start() { stage.start(); api.hud.card(topic, 'YOUR TOPIC', 2400); }, stop() { offFrame(); stage.stop(); top.remove(); } };
   }
 })();

@@ -26,8 +26,8 @@
     usesMic: false,
     how() {
       return A.device.speech
-        ? ['A power word appears on a card.', 'Tap the mic and say a <b>sentence that uses it</b>.', 'Use it right and the card is <b>forged</b> into your collection!', 'Rarer words give more XP. Can you find a Legendary?']
-        : ['A power word appears on a card.', 'Pick what it means.', 'Then say a sentence using it, out loud.', 'Forge it into your collection. Rarer words give more XP!'];
+        ? ['A power word appears on a card.', 'Tap the mic and say a <b>sentence that uses it</b>.', 'Use it right and it\'s <b>forged</b> into your collection. Rarer words, more XP!']
+        : ['A power word appears on a card. Pick what it means.', 'Then say a sentence using it, out loud.', 'Forge it into your collection. Rarer words, more XP!'];
     },
     create(api) {
       const o = api.opts;

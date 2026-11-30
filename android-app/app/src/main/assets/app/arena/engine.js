@@ -159,6 +159,17 @@
     },
     murmur() { for (let k = 0; k < 6; k++) noiseBurst(Math.random() * 0.5, 0.2, 0.04, 400 + Math.random() * 300, 1.5); },
     forge() { noiseBurst(0, 0.12, 0.35, 2600, 2.5); tone(1760, 0, 0.3, 'triangle', 0.06, 0.98); },
+    // Crowd gasp: a soft swell of breath.
+    ooh() { noiseBurst(0, 0.7, 0.16, 700, 1.2); tone(330, 0.05, 0.6, 'sine', 0.06, 0.9); },
+    roar() { tone(110, 0, 0.9, 'sawtooth', 0.12, 0.55); noiseBurst(0, 0.9, 0.35, 420, 0.8); },
+    stamp() { tone(70, 0, 0.25, 'sine', 0.35, 0.5); noiseBurst(0, 0.12, 0.3, 900, 1); },
+    rumble() { tone(48, 0, 1.2, 'sine', 0.25, 0.8); noiseBurst(0, 1.1, 0.12, 160, 0.6); },
+    shatter() {
+      noiseBurst(0, 0.5, 0.4, 3200, 3);
+      [1568, 1976, 2349, 2637, 3136].forEach((f, i) => tone(f, 0.05 + i * 0.06, 0.25, 'triangle', 0.05));
+    },
+    heartbeat() { tone(60, 0, 0.12, 'sine', 0.4, 0.7); tone(55, 0.22, 0.12, 'sine', 0.3, 0.7); },
+    type() { tone(1800 + Math.random() * 400, 0, 0.018, 'square', 0.025); },
   };
 
   /* ───────────────────────── microphone + analysis ───────────────────────── */
@@ -332,6 +343,7 @@
       this.last = 0;
       this.acc = 0;
       this.time = 0;
+      this.timeScale = 1;
       this.resize();
       this.ro = new ResizeObserver(() => this.resize());
       this.ro.observe(host);
@@ -359,7 +371,8 @@
         const el = now - this.last;
         if (el < step - 2) return;
         this.last = now - (el % step);
-        const dt = Math.min(0.1, el / 1000);
+        // timeScale < 1 gives slow motion for big moments (logic that uses voice time is unaffected).
+        const dt = Math.min(0.1, el / 1000) * this.timeScale;
         this.time += dt;
         this.update(dt, this.time);
         this.draw(this.g, this.w, this.h, this.time);

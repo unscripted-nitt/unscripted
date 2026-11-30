@@ -1,342 +1,427 @@
-// Voice Flight: your voice flies a paper plane.
-// Louder than your normal voice = climb, softer = descend, pitch swings =
-// speed boosts, a flat (monotone) voice makes the plane stall.
-// Boss mode: the Monotone Dragon — swing your pitch to fire, dodge its fireballs.
+// Voice Flight: talk freely about a topic and the plane rides your voice.
+//
+// Three lanes. Your normal voice holds the middle lane, a BIG voice climbs to
+// the top lane and a soft voice dips to the bottom one. The plane follows the
+// energy of whole phrases (a slow average of your loudness relative to your own
+// normal level), with a dead zone and a short delay before changing lanes, so
+// the natural up-and-down of syllables never shakes it. Pauses keep it level.
+//
+// Nothing to read: your eyes stay on the plane. Obstacles are announced well in
+// advance with a clear "GO BIG" / "GO SOFT" sign.
+//
+// Boss: The Monotone Dragon. Dodge its fireballs, fly through the golden rings
+// with a big voice to fire back, and don't feed it a flat voice.
 (function () {
   'use strict';
   const A = window.UXA;
+  const LANES = [0.3, 0.52, 0.74]; // high, mid, low (fraction of height)
+  const PX_PER_M = 8;
+  const E_RATE = 0.045; // phrase-energy smoothing per voiced 20 ms frame (~0.45 s of voice)
+  const LANE_DELAY = 320; // ms a new lane must be wanted before the plane moves
 
   A.games.flight = {
     how(o) {
-      if (o.boss === 'dragon') return ['Read the lines out loud with lots of <b>expression</b>.', 'Every big <b>pitch swing</b> fires at the dragon.', 'Go <b>louder or softer</b> to dodge its fireballs.', 'A flat voice makes the dragon stronger!'];
-      return ['Read the lines at the top out loud, with feeling.', 'Speak <b>louder</b> to climb, <b>softer</b> to dive.', 'Swing your <b>pitch</b> up and down for speed boosts.', 'Collect stars, dodge the rocks. A flat voice stalls the plane!'];
+      if (o.boss === 'dragon') return [
+        'Talk about the topic. A <b>big voice</b> climbs, a <b>soft voice</b> dips.',
+        'Dodge the fireballs. Fly through <b>golden rings</b> with a big voice to strike back.',
+        'A flat voice <b>heals</b> the dragon. Keep your voice lively!',
+      ];
+      return [
+        'Just talk about the topic. Your <b>normal voice</b> keeps the plane level.',
+        'Say a line <b>BIG</b> to climb over towers. Go <b>soft</b> to slip under storms.',
+        'A lively voice flies faster and collects more stars.',
+      ];
     },
     create(api) {
       const o = api.opts;
       const boss = o.boss === 'dragon';
       const diff = o.diff || 1;
-      const dur = (o.duration || (boss ? 75 : diff === 1 ? 45 : 60)) * 1000;
-      // Obstacle heights by difficulty (fractions of the screen from the top).
-      // Level 1: a normal speaking voice clears everything; stars reward going higher or lower.
-      const SPIRE = diff === 1 ? [0.62, 0.18] : diff === 2 ? [0.52, 0.24] : [0.44, 0.28];
-      const CLOUD = diff === 1 ? [0.14, 0.16] : diff === 2 ? [0.14, 0.24] : [0.12, 0.3];
-      const GAP = diff === 1 ? [340, 160] : diff === 2 ? [300, 150] : [260, 140];
+      const dur = (o.duration || 90) * 1000;
+      const gapS = boss ? [5, 6.5] : diff === 1 ? [7, 9] : diff === 2 ? [5.5, 7] : [4.5, 6];
+      const r = api.rng;
+      let topic = A.pick(A.TOPICS, r);
       const S = {
-        t: 0, y: 0.6, vy: 0, target: 0.6, speed: 120, boost: 0, dist: 0, stars: 0, hearts: 3, inv: 0,
-        stall: 0, trail: [], obs: [], items: [], fire: [], shots: [], spawnX: boss ? 400 : diff === 1 ? 1050 : 800, passageAt: 0, passage: 0, hint: null,
-        dragon: { hp: 100, y: 0.4, cool: 2.5, hit: 0 }, swings: 0, crashes: 0, over: false, lastSwing: 0,
-        moments: [],
+        t: 0, dist: 0, speed: 0, lane: 1, cand: 1, candSince: 0, y: LANES[1], vy: 0,
+        base: null, seed: [], E: 0, speaking: false, silence: 0, expressive: 0, exprMs: 0, talkMs: 0, flat: false,
+        hearts: 3, inv: 0, crashes: 0, cleared: 0, lastCrashT: 0, stars: 0, score: 0,
+        obs: [], items: [], rings: [], fire: [], shots: [], nextSpawn: 0,
+        dragon: boss ? { hp: 6, max: 6, lane: 1, y: LANES[1], charge: 0, chargeLane: 1, nextFire: 14000, flatMs: 0, hit: 0 } : null,
+        over: false, moments: [], warmShown: false, trail: [], meterE: 0, lastT: 0,
       };
       const parts = new A.Particles(140);
-      let W = 360, H = 640;
-      let bg = null;
-      const passages = A.shuffle(A.PASSAGES, api.rng);
-      const showPassage = () => { api.hud.prompt(fmt(passages[S.passage % passages.length]), boss ? 'READ WITH EXPRESSION' : 'READ THIS ALOUD'); S.passageAt = S.t; S.spokeSince = 0; };
-      const fmt = (p) => A.esc(p).replace(/\b([A-Z]{3,}[A-Z.!]*)/g, '<em>$1</em>');
+      S.nextSpawn = api.warmMs + 2000;
 
-      function makeBg() {
-        // Pre-rendered parallax layers (drawn once per resize: cheap per frame).
-        const mk = (h, color, seed, rough) => {
-          const c = document.createElement('canvas');
-          c.width = Math.ceil(W); c.height = Math.ceil(H);
-          const g = c.getContext('2d');
-          const r = A.rng(seed);
-          g.fillStyle = color;
-          g.beginPath(); g.moveTo(0, H);
-          let x = 0;
-          while (x <= W + 40) { g.lineTo(x, H - h - r() * h * rough); x += 30 + r() * 50; }
-          g.lineTo(W, H); g.closePath(); g.fill();
-          return c;
-        };
-        bg = { far: mk(H * 0.28, '#24356B', 3, 0.7), mid: mk(H * 0.16, '#1B2550', 9, 0.9) };
-      }
+      // The topic sits at the top, small. Tap it for a different one.
+      const top = document.createElement('div');
+      top.className = 'ga-topic';
+      top.innerHTML = `<small>TALK ABOUT · TAP TO CHANGE</small><span>${A.esc(topic)}</span>`;
+      top.addEventListener('click', () => { topic = A.pick(A.TOPICS, r); top.querySelector('span').textContent = topic; api.haptic('tick'); });
+      api.root.appendChild(top);
 
-      function spawn() {
-        const r = api.rng;
-        const x = S.spawnX;
-        if (!boss) {
-          const kind = r() < 0.55 ? 'spire' : 'cloud';
-          if (kind === 'spire') S.obs.push({ x, kind, top: SPIRE[0] + r() * SPIRE[1], w: 46 + r() * 20 });
-          else S.obs.push({ x, kind, bot: CLOUD[0] + r() * CLOUD[1], w: 70 + r() * 30 });
-          const ob = S.obs[S.obs.length - 1];
-          // Stars arc over a spire or dip under a cloud: worth going for.
-          const n = 3 + Math.floor(r() * 2);
-          for (let i = 0; i < n; i++) {
-            const k = i / (n - 1);
-            const y = kind === 'spire' ? ob.top - 0.1 - Math.sin(k * Math.PI) * 0.1 : ob.bot + 0.1 + Math.sin(k * Math.PI) * 0.1;
-            S.items.push({ x: x - 40 + k * (ob.w + 80), y: A.clamp(y, 0.08, 0.9), got: false, a: r() * 6 });
-          }
-          S.spawnX += GAP[0] + r() * GAP[1];
-        } else {
-          const n = 2;
-          for (let i = 0; i < n; i++) S.items.push({ x: x + i * 120, y: 0.15 + r() * 0.7, got: false, a: r() * 6 });
-          S.spawnX += 320;
-        }
-      }
+      const W = () => api.root.clientWidth, H = () => api.root.clientHeight;
+      const px = () => W() * 0.26;
 
-      function hit(why, ob) {
-        if (S.inv > 0) return;
-        S.hearts--; S.crashes++; S.inv = 1.8;
-        // Bounce clear of what we hit, so one mistake doesn't chain into three.
-        if (ob && ob.kind === 'spire') { S.y = Math.min(S.y, ob.top - 0.12); S.target = Math.min(S.target, S.y); }
-        if (ob && ob.kind === 'cloud') { S.y = Math.max(S.y, ob.bot + 0.12); S.target = Math.max(S.target, S.y); }
-        api.sfx.boom(); api.haptic('heavy'); api.hud.shake();
-        parts.burst(W * 0.28, S.y * H, { n: 26, colors: ['#FFFFFF', '#FDBA74', '#94A3B8'], speed: 220 });
-        api.hud.float(why || 'Ouch!', '#FCA5A5', 46);
-        S.moments.push({ t: S.t * 1000, cls: 'mistake', title: why === 'Scorched!' ? 'Hit by dragon fire' : 'Crashed', text: 'Change your loudness a little earlier to steer clear.', fix: 'flight' });
-        if (S.hearts <= 0) finish();
-      }
-
+      /* ---------- voice → lane ---------- */
       const offFrame = api.onFrame((L) => {
-        // Steering: loudness relative to your own normal voice.
-        if (L.speaking) {
-          const up = A.clamp((L.dyn + 0.55) / 1.25, 0, 1);
-          S.target = A.lerp(0.86, 0.12, up);
-          S.spokeSince += 20;
-        } else if (L.silenceMs > 600) {
-          // Short pauses hold your height; longer silences glide down gently.
-          S.target = Math.min(0.88, S.target + 0.0016);
-        }
-        // Pitch swings: boost (and dragon shots).
-        if (L.speaking && L.move > 2.2 && S.t - S.lastSwing > 0.45) {
-          S.lastSwing = S.t;
-          S.boost = Math.min(1, S.boost + 0.5);
-          S.swings++;
-          if (boss) S.shots.push({ x: W * 0.32, y: S.y * H, vx: 520 });
-          else if (S.swings % 4 === 0) api.hud.float('Swoosh!', '#7DD3FC', 30);
-          api.sfx.whoosh();
-        }
-        S.stall = L.monotone ? Math.min(1, S.stall + 0.03) : Math.max(0, S.stall - 0.05);
-        if (L.monotone && S.stall > 0.6 && !S.stallTold) { S.stallTold = true; api.hud.float('Vary your pitch!', '#FDE68A', 36); }
-        if (!L.monotone) S.stallTold = false;
-        // New passage after a pause once a passage has been read.
-        if (!L.speaking && L.silenceMs > 900 && S.spokeSince > 4500 && S.t - S.passageAt > 5) { S.passage++; showPassage(); }
-      });
-
-      function update(dt) {
         if (S.over) return;
-        S.t += dt;
-        api.hud.timer(1 - S.t * 1000 / dur);
-        if (S.t * 1000 >= dur) { finish(); return; }
-        // Physics.
-        const stallDrop = S.stall * 0.25;
-        const k = Math.min(1, dt * 2.6);
-        S.y += ((S.target + stallDrop) - S.y) * k;
-        S.y = A.clamp(S.y, 0.06, 0.94);
-        S.boost = Math.max(0, S.boost - dt * 0.35);
-        const speed = (boss ? 90 : 120) + S.boost * 160 - S.stall * 50;
-        S.speed += (speed - S.speed) * Math.min(1, dt * 3);
-        const dx = S.speed * dt;
-        S.dist += dx / 10;
-        S.inv = Math.max(0, S.inv - dt);
-        // World scroll.
-        while (S.spawnX < S.dist * 10 + W + 200) spawn();
-        const px = W * 0.28, py = S.y * H;
-        const toScreen = (x) => x - S.dist * 10 + px;
-        S.obs = S.obs.filter((ob) => toScreen(ob.x) > -150);
-        S.items = S.items.filter((it) => toScreen(it.x) > -40);
-        S.hint = null;
-        for (const ob of S.obs) {
-          const sx = toScreen(ob.x);
-          if (sx < px + 18 && sx + ob.w > px - 18) {
-            if (ob.kind === 'spire' && py > ob.top * H + 6) hit('Crashed!', ob);
-            if (ob.kind === 'cloud' && py < ob.bot * H - 6) hit('Storm!', ob);
+        const dtMs = S.lastT ? L.t - S.lastT : 20;
+        S.lastT = L.t;
+        S.t = L.t;
+        S.speaking = L.speaking;
+        if (L.speaking) S.talkMs += dtMs;
+        if (L.speaking && L.voiced) {
+          // First learn your normal level (median of your first ~1.2 s of voice,
+          // the plane holds the middle meanwhile), then follow the energy of
+          // whole phrases relative to it.
+          if (S.base == null) {
+            S.seed.push(L.db);
+            if (S.seed.length >= 60) { const v = S.seed.slice().sort((a, b) => a - b); S.base = v[30]; }
+          } else {
+            S.base += (L.db - S.base) * 0.003;
+            const rel = A.clamp(L.db - S.base, -12, 12);
+            S.E += (rel - S.E) * E_RATE;
           }
-          // Coming up and we're on course to hit it? Show which way to go.
-          if (!S.hint && sx > px - 10 && sx - px < S.speed * 1.7) {
-            if (ob.kind === 'spire' && S.y > ob.top - 0.06) S.hint = 'up';
-            else if (ob.kind === 'cloud' && S.y < ob.bot + 0.06) S.hint = 'down';
-          }
+          S.silence = 0;
+        } else if (!L.speaking) {
+          S.silence = L.silenceMs;
+          // A long silence drifts back to the middle.
+          if (S.silence > 3500) S.E *= 0.985;
         }
-        for (const it of S.items) {
-          if (it.got) continue;
-          const sx = toScreen(it.x);
-          if (Math.abs(sx - px) < 26 && Math.abs(it.y * H - py) < 30) {
-            it.got = true; S.stars++;
-            api.sfx.coin(); api.haptic('tick');
-            parts.burst(sx, it.y * H, { n: 12, colors: ['#FDE68A', '#FBBF24', '#FFFFFF'], speed: 150, shape: 'star', size: 4 });
-          }
+        // Expressive pitch = faster and sparkly; flat = slower.
+        S.flat = !!L.monotone;
+        if (L.speaking && L.variety > 2.2) { S.expressive = Math.min(1, S.expressive + 0.03); S.exprMs += dtMs; } else S.expressive *= 0.985;
+        // Lane with a dead zone, hysteresis and a short delay.
+        let want = S.lane;
+        if (S.lane === 1) want = S.E > 3.6 ? 0 : S.E < -3.6 ? 2 : 1;
+        else if (S.lane === 0) want = S.E < 2 ? (S.E < -3.6 ? 2 : 1) : 0;
+        else want = S.E > -2 ? (S.E > 3.6 ? 0 : 1) : 2;
+        if (want !== S.cand) { S.cand = want; S.candSince = L.t; }
+        if (S.cand !== S.lane && L.t - S.candSince >= LANE_DELAY) {
+          S.lane = S.cand;
+          api.sfx.whoosh(); api.haptic('tick');
         }
-        // Trail.
-        S.trail.push({ x: px, y: py, b: S.boost });
-        if (S.trail.length > 26) S.trail.shift();
-        S.trail.forEach((p) => { p.x -= dx; });
-        if (S.boost > 0.3 && Math.random() < 0.5) parts.burst(px - 16, py, { n: 1, colors: ['#BAE6FD', '#FFFFFF'], speed: 40, gravity: 0, ttl: 0.6, angle: Math.PI, spread: 0.6, size: 3 });
-        if (S.stall > 0.5 && Math.random() < 0.35) parts.burst(px - 10, py + 4, { n: 1, colors: ['rgba(148,163,184,.8)'], speed: 30, gravity: -40, ttl: 0.9, size: 6 });
-        // Dragon.
         if (boss) {
           const d = S.dragon;
-          d.y += (Math.sin(S.t * 0.9) * 0.28 + 0.45 - d.y) * Math.min(1, dt * 1.5);
-          d.cool -= dt * (1 + S.stall * 1.6);
-          d.hit = Math.max(0, d.hit - dt);
-          if (d.cool <= 0) { d.cool = 2.6 - (100 - d.hp) / 100; S.fire.push({ x: W * 0.82, y: d.y * H, vx: -260, vy: (py - d.y * H) * 0.5 }); api.sfx.whoosh(); }
-          S.fire.forEach((f) => { f.x += f.vx * dt; f.y += f.vy * dt; if (Math.abs(f.x - px) < 22 && Math.abs(f.y - py) < 22 && !f.done) { f.done = true; hit('Scorched!'); } });
-          S.fire = S.fire.filter((f) => f.x > -30 && !f.done);
-          S.shots.forEach((s) => {
-            s.x += s.vx * dt;
-            if (!s.done && s.x > W * 0.78 && Math.abs(s.y - d.y * H) < 70) {
-              s.done = true; d.hp = Math.max(0, d.hp - (6 + S.boost * 6)); d.hit = 0.25;
-              api.sfx.pop(); api.haptic('click');
-              parts.burst(W * 0.82, d.y * H, { n: 14, colors: ['#FDE68A', '#F97316', '#FFFFFF'], speed: 200 });
-              if (d.hp <= 0) { api.sfx.cheer(); api.haptic('celebrate'); finish(true); }
-            }
-          });
-          S.shots = S.shots.filter((s) => s.x < W + 20 && !s.done);
-          api.hud.score(Math.round(d.hp) + '%', 'DRAGON');
-        } else {
-          api.hud.score(Math.round(S.dist) + ' m', `★ ${S.stars}`);
+          if (L.monotone && L.speaking) {
+            d.flatMs += dtMs;
+            if (d.flatMs > 5000) { d.flatMs = 0; if (d.hp < d.max) { d.hp++; api.hud.float('Your flat voice fed the dragon!', '#86EFAC', 30); api.sfx.miss(); } }
+          } else d.flatMs = Math.max(0, d.flatMs - dtMs);
         }
+        if (!S.warmShown && L.t > 1500 && L.t < api.warmMs) { S.warmShown = true; api.hud.card('Warm up — just talk', 'FIRST 10 SECONDS', 2200); }
+        if (L.t >= dur && !S.over) api.wrapUp(() => finish(false));
+      });
+
+      /* ---------- spawning ---------- */
+      function spawn() {
+        // Spawned off-screen: the GO BIG / GO SOFT sign shows ~1 s before the obstacle does.
+        const x = W() + 180;
+        if (boss) {
+          // Golden ring in the top lane: fly through it with a big voice.
+          S.rings.push({ x: x + 40, lane: 0, got: false, a: 0 });
+          return;
+        }
+        const roll = r();
+        let kind = roll < 0.45 ? 'tower' : roll < 0.8 ? 'storm' : 'flock';
+        if (diff === 1 && kind === 'flock' && r() < 0.5) kind = 'tower';
+        S.obs.push({ x, kind, w: kind === 'flock' ? 70 : 50, passed: false });
+        // Stars in the lane it wants you to use, then back in the middle.
+        const lane = kind === 'tower' ? 0 : kind === 'storm' ? 2 : r() < 0.5 ? 0 : 2;
+        for (let i = 0; i < 4; i++) S.items.push({ x: x - 30 + i * 34, lane, got: false, a: r() * 6 });
+        for (let i = 0; i < 3; i++) S.items.push({ x: x + 180 + i * 34, lane: 1, got: false, a: r() * 6 });
+      }
+      const blocks = (ob) => (ob.kind === 'tower' ? [1, 2] : ob.kind === 'storm' ? [0, 1] : [1]);
+      const laneOfY = (yf) => (yf < (LANES[0] + LANES[1]) / 2 ? 0 : yf < (LANES[1] + LANES[2]) / 2 ? 1 : 2);
+
+      function hit(why, safeLane) {
+        if (S.inv > 0 || S.over) return;
+        S.hearts--; S.crashes++; S.inv = 2; S.lastCrashT = S.t;
+        api.hud.shake(); api.sfx.boom(); api.haptic('heavy');
+        api.hud.float(why, '#FCA5A5', 36);
+        parts.burst(px(), S.y * H(), { n: 22, colors: ['#FB923C', '#FDE047', '#F8FAFC'], speed: 200 });
+        if (S.moments.length < 6) {
+          S.moments.push({
+            t: S.t, cls: 'mistake', fix: 'flight', kind: 'flat',
+            title: why === 'Crashed!' ? 'Needed a bigger voice' : why === 'Storm!' ? 'Needed a softer voice' : 'Hit by fire',
+            text: why === 'Crashed!' ? 'Say your key line BIG, from your chest, to climb.' : why === 'Storm!' ? 'Drop to a soft, close voice for a moment. Contrast keeps people listening.' : 'Change your volume as soon as you see the warning.',
+          });
+        }
+        if (safeLane != null) { S.lane = safeLane; S.cand = safeLane; S.y = LANES[safeLane]; S.vy = 0; S.E = safeLane === 0 ? 4.5 : safeLane === 2 ? -4.5 : 0; }
+        if (S.hearts <= 0) finish(false);
+      }
+
+      /* ---------- update ---------- */
+      function update(dt) {
+        if (S.over) return;
+        const w = W(), h = H();
+        api.hud.timer(1 - S.t / dur);
+        // Plane follows its lane on a smooth spring.
+        const ty = LANES[S.lane];
+        const k = 26, c = 2 * Math.sqrt(k);
+        S.vy += (k * (ty - S.y) - c * S.vy) * dt;
+        S.y += S.vy * dt;
+        // Speed: talking flies, silence glides, a lively voice boosts.
+        const target = !S.speaking && S.silence > 400 ? 8 : 15 + S.expressive * 5 - (S.flat ? 3 : 0);
+        S.speed += (target - S.speed) * Math.min(1, dt * 1.5);
+        if (S.inv > 0) S.inv -= dt;
+        const dm = S.speed * dt;
+        S.dist += dm;
+        const shift = dm * PX_PER_M;
+        // Hearts come back after 25 s without a crash.
+        if (S.hearts < 3 && S.t - S.lastCrashT > 25000) { S.hearts++; S.lastCrashT = S.t; api.hud.float('+1 ❤', '#FCA5A5', 40); api.sfx.good(); }
+        // Spawn after the warm-up.
+        if (S.t >= S.nextSpawn) { spawn(); S.nextSpawn = S.t + (gapS[0] + r() * (gapS[1] - gapS[0])) * 1000; }
+        const pX = px(), pY = S.y * h, planeLane = laneOfY(S.y);
+        for (const ob of S.obs) {
+          ob.x -= shift;
+          if (!ob.passed && ob.x < pX + 20 && ob.x + ob.w > pX - 20 && blocks(ob).includes(planeLane)) {
+            const safe = ob.kind === 'tower' ? 0 : ob.kind === 'storm' ? 2 : (S.E >= 0 ? 0 : 2);
+            hit(ob.kind === 'tower' ? 'Crashed!' : ob.kind === 'storm' ? 'Storm!' : 'Birds!', safe);
+            ob.passed = true;
+          }
+          if (!ob.passed && ob.x + ob.w < pX - 20) {
+            ob.passed = true; S.cleared++;
+            S.score += 30;
+            api.sfx.good(); api.haptic('click');
+            api.hud.float(ob.kind === 'tower' ? 'Big voice!' : ob.kind === 'storm' ? 'Smooth and soft!' : 'Nice dodge!', '#86EFAC', 30);
+            if (S.moments.length < 6 && ob.kind !== 'flock' && S.cleared % 3 === 1) S.moments.push({ t: S.t, cls: 'great', title: ob.kind === 'tower' ? 'Big voice, right on time' : 'Soft voice, right on time', text: 'You changed your volume on purpose. That contrast keeps an audience awake.' });
+          }
+        }
+        S.obs = S.obs.filter((ob) => ob.x > -120);
+        for (const it of S.items) {
+          it.x -= shift; it.a += dt * 3;
+          if (!it.got && Math.abs(it.x - pX) < 22 && Math.abs(LANES[it.lane] * h - pY) < 30) {
+            it.got = true; S.stars++; S.score += 10 + Math.round(S.expressive * 10);
+            api.sfx.coin(); api.haptic('tick');
+            parts.burst(it.x, LANES[it.lane] * h, { n: 8, colors: ['#FDE047', '#FFFFFF'], speed: 120, shape: 'star', size: 3 });
+          }
+        }
+        S.items = S.items.filter((it) => it.x > -40 && !it.got);
+        // Trail.
+        S.trail.push({ x: pX - 16, y: pY, a: 1, s: S.expressive });
+        for (const p of S.trail) { p.x -= shift; p.a -= dt * 1.6; }
+        S.trail = S.trail.filter((p) => p.a > 0);
+        if (S.expressive > 0.6 && !A.prefs.lite && Math.random() < 0.35) parts.burst(pX - 18, pY, { n: 1, colors: ['#FDE047', '#F0ABFC', '#7DD3FC'], speed: 50, ttl: 0.6, size: 3, shape: 'star' });
+        if (boss) updateDragon(dt, shift, pX, pY, planeLane);
+        S.meterE += (S.E - S.meterE) * Math.min(1, dt * 8);
+        api.hud.score(boss ? `${S.dragon.hp}` : Math.round(S.dist) + ' m', boss ? 'DRAGON HP' : 'DISTANCE');
         parts.update(dt);
       }
 
+      function updateDragon(dt, shift, pX, pY, planeLane) {
+        const d = S.dragon, w = W(), h = H();
+        d.y += (LANES[d.lane] - d.y) * Math.min(1, dt * 2);
+        if (d.hit > 0) d.hit -= dt;
+        // Charge (eyes glow, lane highlighted) then breathe a fireball down that lane.
+        if (d.charge > 0) {
+          d.charge -= dt;
+          if (d.charge <= 0) { S.fire.push({ x: w * 0.82, lane: d.chargeLane, r: 18 }); api.sfx.roar(); api.haptic('heavy'); }
+        } else if (S.t >= d.nextFire && S.t > api.warmMs) {
+          d.lane = Math.floor(r() * 3); d.chargeLane = d.lane; d.charge = 2.0;
+          d.nextFire = S.t + 4200 + r() * 2200;
+        }
+        for (const f of S.fire) {
+          f.x -= (shift + 260 * dt);
+          if (!f.done && Math.abs(f.x - pX) < 26 && planeLane === f.lane) { f.done = true; hit('Burned!', f.lane === 1 ? (S.E >= 0 ? 0 : 2) : 1); }
+          if (!f.done && f.x < pX - 40) { f.done = true; api.hud.float('Dodged!', '#86EFAC', 34); }
+        }
+        S.fire = S.fire.filter((f) => f.x > -50);
+        // Rings: fly through with a big voice to fire a bolt at the dragon.
+        for (const g of S.rings) {
+          g.x -= shift; g.a += dt * 4;
+          if (!g.got && Math.abs(g.x - pX) < 26 && planeLane === g.lane) {
+            g.got = true;
+            S.shots.push({ x: pX + 20, y: pY });
+            api.sfx.perfect(); api.haptic('success');
+          }
+        }
+        S.rings = S.rings.filter((g) => g.x > -60 && !g.got);
+        for (const sh of S.shots) {
+          sh.x += 520 * dt; sh.y += (d.y * h - sh.y) * Math.min(1, dt * 5);
+          if (!sh.done && sh.x > w * 0.8) {
+            sh.done = true;
+            d.hp--; d.hit = 0.5; S.score += 100;
+            api.hud.shake(); api.sfx.boom(); api.haptic('heavy');
+            parts.burst(w * 0.84, d.y * h, { n: 28, colors: ['#FDE047', '#86EFAC', '#FFFFFF'], speed: 260 });
+            api.hud.float(d.hp > 0 ? 'Direct hit!' : 'FINAL BLOW!', '#FDE047', 28);
+            if (d.hp <= 0) { api.slowmo(1600); setTimeout(() => finish(true), 1300); }
+          }
+        }
+        S.shots = S.shots.filter((sh) => !sh.done);
+      }
+
+      /* ---------- draw ---------- */
       function draw(g, w, h, time) {
-        W = w; H = h;
-        if (!bg || bg.far.width !== Math.ceil(w)) makeBg();
-        // Sky.
         const sky = g.createLinearGradient(0, 0, 0, h);
-        sky.addColorStop(0, boss ? '#1A0B12' : '#0B1638');
-        sky.addColorStop(0.55, boss ? '#4A1626' : '#2C3F7C');
-        sky.addColorStop(1, boss ? '#B4532A' : '#F0956A');
+        if (boss) { sky.addColorStop(0, '#052E16'); sky.addColorStop(1, '#0A1B12'); } else { sky.addColorStop(0, '#0E4A6E'); sky.addColorStop(1, '#0A1B2E'); }
         g.fillStyle = sky; g.fillRect(0, 0, w, h);
-        // Sun / moon.
-        g.fillStyle = boss ? 'rgba(255,120,60,.35)' : 'rgba(255,214,170,.55)';
-        g.beginPath(); g.arc(w * 0.78, h * 0.62, Math.min(w, h) * 0.12, 0, Math.PI * 2); g.fill();
-        // Parallax mountains.
-        const fo = -(S.dist * 10 * 0.12) % w, mo = -(S.dist * 10 * 0.3) % w;
-        g.drawImage(bg.far, fo, 0); g.drawImage(bg.far, fo + w, 0);
-        g.drawImage(bg.mid, mo, 0); g.drawImage(bg.mid, mo + w, 0);
-        const px = w * 0.28;
-        const toScreen = (x) => x - S.dist * 10 + px;
+        // Parallax clouds and hills.
+        const off = S.dist * PX_PER_M;
+        g.fillStyle = 'rgba(255,255,255,.08)';
+        for (let i = 0; i < 6; i++) {
+          const x = ((i * 120 - off * 0.25) % (w + 160) + w + 160) % (w + 160) - 80, y = h * (0.12 + (i % 3) * 0.05);
+          g.beginPath(); g.arc(x, y, 18, 0, Math.PI * 2); g.arc(x + 22, y - 8, 22, 0, Math.PI * 2); g.arc(x + 46, y, 18, 0, Math.PI * 2); g.fill();
+        }
+        g.fillStyle = boss ? '#0B2416' : '#0C2D4A';
+        g.beginPath(); g.moveTo(0, h);
+        for (let x = 0; x <= w; x += 16) g.lineTo(x, h * 0.88 - Math.sin((x + off * 0.5) / 70) * 14 - Math.sin((x + off * 0.5) / 23) * 5);
+        g.lineTo(w, h); g.closePath(); g.fill();
+        // Lane guides.
+        g.setLineDash([6, 10]); g.lineWidth = 1.5;
+        LANES.forEach((yf, i) => { g.strokeStyle = i === S.lane ? 'rgba(255,255,255,.16)' : 'rgba(255,255,255,.06)'; g.beginPath(); g.moveTo(0, yf * h); g.lineTo(w, yf * h); g.stroke(); });
+        g.setLineDash([]);
         // Obstacles.
         for (const ob of S.obs) {
-          const sx = toScreen(ob.x);
-          if (ob.kind === 'spire') {
-            const top = ob.top * h;
-            const gr = g.createLinearGradient(sx, 0, sx + ob.w, 0);
-            gr.addColorStop(0, '#3B2F55'); gr.addColorStop(1, '#1E1833');
-            g.fillStyle = gr;
-            g.beginPath(); g.moveTo(sx, h); g.lineTo(sx + ob.w * 0.2, top + 20); g.quadraticCurveTo(sx + ob.w * 0.5, top - 10, sx + ob.w * 0.8, top + 20); g.lineTo(sx + ob.w, h); g.closePath(); g.fill();
-            g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(sx + ob.w * 0.25, top + 24, 5, h - top);
+          if (ob.kind === 'tower') {
+            const topY = (LANES[0] + LANES[1]) / 2 * h + 6;
+            g.fillStyle = '#16324F'; A.roundRect(g, ob.x, topY, ob.w, h - topY, 6); g.fill();
+            g.fillStyle = '#1E4268'; g.fillRect(ob.x + ob.w - 10, topY, 10, h - topY);
+            g.fillStyle = 'rgba(253,230,138,.8)';
+            for (let yy = topY + 16; yy < h - 30; yy += 26) { g.fillRect(ob.x + 10, yy, 9, 9); g.fillRect(ob.x + 27, yy, 9, 9); }
+            g.fillStyle = '#EF4444'; g.beginPath(); g.arc(ob.x + ob.w / 2, topY - 4, 4 + Math.sin(time * 6) * 1.5, 0, Math.PI * 2); g.fill();
+          } else if (ob.kind === 'storm') {
+            const botY = (LANES[1] + LANES[2]) / 2 * h - 6;
+            g.fillStyle = 'rgba(71,85,105,.95)';
+            g.fillRect(ob.x - 10, 0, ob.w + 20, botY - 24);
+            for (let i = 0; i < 4; i++) { g.beginPath(); g.arc(ob.x + i * (ob.w / 3), botY - 24, 22, 0, Math.PI * 2); g.fill(); }
+            if (Math.sin(time * 9 + ob.x) > 0.7) {
+              g.strokeStyle = '#FDE047'; g.lineWidth = 3;
+              g.beginPath(); g.moveTo(ob.x + ob.w / 2, botY - 10); g.lineTo(ob.x + ob.w / 2 - 8, botY + 10); g.lineTo(ob.x + ob.w / 2 + 4, botY + 10); g.lineTo(ob.x + ob.w / 2 - 6, botY + 30); g.stroke();
+            }
           } else {
-            const bot = ob.bot * h;
-            g.fillStyle = '#2E2A48';
-            for (let i = 0; i < 4; i++) { g.beginPath(); g.arc(sx + 12 + i * (ob.w / 4), bot - 22 - (i % 2) * 10, 26, 0, Math.PI * 2); g.fill(); }
-            g.fillRect(sx, 0, ob.w, bot - 24);
-            g.strokeStyle = '#FDE047'; g.lineWidth = 3; g.globalAlpha = 0.5 + 0.5 * Math.sin(time * 9 + ob.x);
-            g.beginPath(); g.moveTo(sx + ob.w * 0.5, bot - 6); g.lineTo(sx + ob.w * 0.42, bot + 12); g.lineTo(sx + ob.w * 0.55, bot + 10); g.lineTo(sx + ob.w * 0.47, bot + 30); g.stroke();
-            g.globalAlpha = 1;
+            const y = LANES[1] * h;
+            g.fillStyle = '#0F172A';
+            for (let i = 0; i < 5; i++) {
+              const bx = ob.x + i * 14, by = y + Math.sin(time * 8 + i) * 6 + (i % 2) * 10 - 8;
+              const f = Math.sin(time * 14 + i) * 5;
+              g.beginPath(); g.moveTo(bx - 7, by - f); g.lineTo(bx, by); g.lineTo(bx + 7, by - f); g.lineTo(bx, by + 2); g.closePath(); g.fill();
+            }
           }
         }
         // Stars.
-        for (const it of S.items) {
-          if (it.got) continue;
-          const sx = toScreen(it.x);
-          const sy = it.y * h + Math.sin(time * 3 + it.a) * 4;
-          g.fillStyle = 'rgba(253,230,138,.25)'; g.beginPath(); g.arc(sx, sy, 16, 0, Math.PI * 2); g.fill();
-          g.fillStyle = '#FBBF24'; A.drawStar(g, sx, sy, 11, 5, time * 1.5 + it.a);
-        }
-        // Dragon + fire.
-        if (boss) drawDragon(g, w * 0.84, S.dragon.y * h, time);
-        g.fillStyle = '#FB923C';
-        S.fire.forEach((f) => { g.globalAlpha = 0.35; g.beginPath(); g.arc(f.x, f.y, 18, 0, Math.PI * 2); g.fill(); g.globalAlpha = 1; g.fillStyle = '#FDE68A'; g.beginPath(); g.arc(f.x, f.y, 8, 0, Math.PI * 2); g.fill(); g.fillStyle = '#FB923C'; });
-        g.fillStyle = '#7DD3FC';
-        S.shots.forEach((s) => { g.beginPath(); g.ellipse(s.x, s.y, 14, 4, 0, 0, Math.PI * 2); g.fill(); });
+        for (const it of S.items) { g.fillStyle = '#FDE047'; A.drawStar(g, it.x, LANES[it.lane] * h, 8, 3.6, it.a); }
+        if (boss) drawDragonFight(g, w, h, time);
         // Trail.
-        if (S.trail.length > 2) {
-          g.lineCap = 'round';
-          for (let i = 1; i < S.trail.length; i++) {
-            const a = i / S.trail.length;
-            g.strokeStyle = S.trail[i].b > 0.3 ? `rgba(186,230,253,${a * 0.8})` : `rgba(255,255,255,${a * 0.35})`;
-            g.lineWidth = 2 + a * 4;
-            g.beginPath(); g.moveTo(S.trail[i - 1].x, S.trail[i - 1].y); g.lineTo(S.trail[i].x, S.trail[i].y); g.stroke();
-          }
+        for (const p of S.trail) {
+          g.fillStyle = p.s > 0.5 ? `rgba(240,171,252,${p.a * 0.5})` : `rgba(186,230,253,${p.a * 0.45})`;
+          g.beginPath(); g.arc(p.x, p.y, 3 + (1 - p.a) * 5, 0, Math.PI * 2); g.fill();
         }
         // Plane.
-        const py = S.y * h;
-        const tilt = A.clamp((S.target - S.y) * 2.2, -0.6, 0.6) + Math.sin(time * 16) * 0.06 * S.stall;
-        if (!(S.inv > 0 && Math.floor(time * 12) % 2)) drawPlane(g, px, py, tilt);
+        const pX = px(), pY = S.y * h;
+        if (!(S.inv > 0 && Math.floor(time * 12) % 2)) drawPlane(g, pX, pY, A.clamp(-S.vy * 1.6, -0.4, 0.4), S.flat);
         parts.draw(g);
-        // Steering hint: LOUDER above the plane or SOFTER below it.
-        if (S.hint) {
-          const up = S.hint === 'up';
-          const bob = Math.sin(time * 10) * 4;
-          const hy = py + (up ? -46 : 46) + bob;
-          g.fillStyle = up ? '#FDE047' : '#7DD3FC';
-          g.beginPath();
-          if (up) { g.moveTo(px, hy - 16); g.lineTo(px - 12, hy); g.lineTo(px + 12, hy); }
-          else { g.moveTo(px, hy + 16); g.lineTo(px - 12, hy); g.lineTo(px + 12, hy); }
-          g.closePath(); g.fill();
-          g.font = '900 13px DM Sans, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
-          g.fillText(up ? 'LOUDER' : 'SOFTER', px + 18, hy + (up ? -6 : 6));
-          g.textBaseline = 'alphabetic';
+        // Warning sign for the next obstacle, right where you look.
+        const ob = S.obs.find((x) => !x.passed && x.x > pX);
+        if (ob && ob.kind !== 'flock' && ob.x - pX < w * 1.25) {
+          const need = ob.kind === 'tower' ? 0 : 2;
+          const ok = laneOfY(S.y) === need;
+          const up = need === 0;
+          const bx = Math.min(w - 100, Math.max(pX + 40, ob.x - 10)), by = up ? LANES[0] * h - 46 : LANES[2] * h + 30;
+          const pulse = ok ? 1 : 1 + Math.sin(time * 10) * 0.08;
+          g.save(); g.translate(bx, by); g.scale(pulse, pulse);
+          g.fillStyle = ok ? 'rgba(34,197,94,.92)' : up ? 'rgba(234,179,8,.95)' : 'rgba(56,189,248,.95)';
+          A.roundRect(g, -2, -14, 96, 28, 14); g.fill();
+          g.fillStyle = '#0B1220'; g.font = '900 13px DM Sans, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.fillText(ok ? '✓ GOOD' : up ? '▲ GO BIG' : '▼ GO SOFT', 46, 1);
+          g.restore(); g.textBaseline = 'alphabetic';
         }
-        // Hearts.
-        for (let i = 0; i < 3; i++) {
-          g.fillStyle = i < S.hearts ? '#F43F5E' : 'rgba(255,255,255,.2)';
-          heart(g, 22 + i * 26, h - 92, 9);
-        }
-        if (boss) {
-          g.fillStyle = 'rgba(0,0,0,.4)'; A.roundRect(g, w * 0.55, h - 100, w * 0.4, 14, 7); g.fill();
-          g.fillStyle = '#22C55E'; A.roundRect(g, w * 0.55, h - 100, w * 0.4 * S.dragon.hp / 100, 14, 7); g.fill();
+        drawMeter(g, w, h);
+        for (let i = 0; i < 3; i++) { g.fillStyle = i < S.hearts ? '#F43F5E' : 'rgba(255,255,255,.18)'; heart(g, 22 + i * 22, h - 92, 8); }
+        if (S.t < api.warmMs) {
+          g.fillStyle = 'rgba(255,255,255,.75)'; g.font = '800 13px DM Sans, sans-serif'; g.textAlign = 'center';
+          g.fillText(`Warming up… ${Math.ceil((api.warmMs - S.t) / 1000)}`, w / 2, h * 0.9);
         }
       }
 
-      function drawPlane(g, x, y, tilt) {
-        g.save(); g.translate(x, y); g.rotate(-tilt);
-        g.fillStyle = 'rgba(0,0,0,.25)'; g.beginPath(); g.moveTo(-18, 10); g.lineTo(24, 4); g.lineTo(-14, 16); g.closePath(); g.fill();
-        g.fillStyle = '#FFFFFF'; g.beginPath(); g.moveTo(-20, -2); g.lineTo(26, 0); g.lineTo(-20, -14); g.closePath(); g.fill();
-        g.fillStyle = '#E2E8F0'; g.beginPath(); g.moveTo(-20, -2); g.lineTo(26, 0); g.lineTo(-14, 10); g.closePath(); g.fill();
-        g.fillStyle = '#FF8A4C'; g.beginPath(); g.moveTo(-20, -2); g.lineTo(-6, -1); g.lineTo(-20, 3); g.closePath(); g.fill();
-        g.restore();
-      }
-      function drawDragon(g, x, y, t) {
-        const flap = Math.sin(t * 6) * 18;
-        const hitT = S.dragon.hit > 0;
-        g.save(); g.translate(x, y);
-        g.fillStyle = hitT ? '#FFFFFF' : '#16A34A';
-        g.beginPath(); g.moveTo(-10, -6); g.lineTo(40, -40 - flap); g.lineTo(30, -6); g.closePath(); g.fill();
-        g.beginPath(); g.moveTo(-10, 6); g.lineTo(44, 34 + flap); g.lineTo(30, 6); g.closePath(); g.fill();
-        g.fillStyle = hitT ? '#FFFFFF' : '#22C55E';
-        g.beginPath(); g.ellipse(10, 0, 42, 22, 0, 0, Math.PI * 2); g.fill();
-        g.beginPath(); g.ellipse(-36, -6, 22, 16, -0.2, 0, Math.PI * 2); g.fill();
-        g.fillStyle = '#FDE047'; g.beginPath(); g.arc(-44, -10, 4, 0, Math.PI * 2); g.fill();
-        g.fillStyle = '#14532D'; g.beginPath(); g.moveTo(-30, -20); g.lineTo(-24, -34); g.lineTo(-18, -18); g.fill();
-        if (S.stall > 0.4) { g.fillStyle = 'rgba(251,146,60,.7)'; g.beginPath(); g.moveTo(-56, -4); g.lineTo(-96, -16 - Math.random() * 8); g.lineTo(-96, 8 + Math.random() * 8); g.closePath(); g.fill(); }
-        g.restore();
-      }
-      function heart(g, x, y, r) {
-        g.beginPath(); g.moveTo(x, y + r * 0.9);
-        g.bezierCurveTo(x - r * 1.6, y - r * 0.2, x - r * 0.7, y - r * 1.4, x, y - r * 0.5);
-        g.bezierCurveTo(x + r * 0.7, y - r * 1.4, x + r * 1.6, y - r * 0.2, x, y + r * 0.9); g.fill();
+      // Voice meter on the left: where your phrase energy sits right now.
+      function drawMeter(g, w, h) {
+        const x = 14, y0 = LANES[0] * h - 30, y1 = LANES[2] * h + 30;
+        const m1 = (LANES[0] + LANES[1]) / 2 * h, m2 = (LANES[1] + LANES[2]) / 2 * h;
+        g.fillStyle = 'rgba(0,0,0,.35)'; A.roundRect(g, x - 5, y0, 10, y1 - y0, 5); g.fill();
+        [[y0, m1, '#EAB308'], [m1, m2, 'rgba(255,255,255,.45)'], [m2, y1, '#38BDF8']].forEach(([a, b, c], i) => {
+          g.fillStyle = c; g.globalAlpha = i === S.lane ? 0.95 : 0.3; A.roundRect(g, x - 3, a + 2, 6, b - a - 4, 3); g.fill();
+        });
+        g.globalAlpha = 1;
+        // Scaled so the dot crosses into a coloured zone exactly when the plane will switch lanes (±3.6).
+        const yE = A.clamp(LANES[1] * h - (S.meterE / 7.2) * (LANES[1] - LANES[0]) * h, y0 + 4, y1 - 4);
+        g.fillStyle = '#fff'; g.beginPath(); g.arc(x, yE, 6, 0, Math.PI * 2); g.fill();
+        g.fillStyle = 'rgba(255,255,255,.55)'; g.font = '900 9px DM Sans, sans-serif'; g.textAlign = 'left';
+        g.fillText('BIG', x + 10, y0 + 10); g.fillText('SOFT', x + 10, y1 - 4);
       }
 
-      function finish(win) {
+      function drawDragonFight(g, w, h, time) {
+        const d = S.dragon;
+        const dx = w * 0.84, dy = d.y * h + Math.sin(time * 2) * 6;
+        if (d.charge > 0) {
+          // The lane it's about to burn glows red.
+          g.fillStyle = `rgba(239,68,68,${0.12 + 0.1 * Math.sin(time * 20)})`;
+          g.fillRect(0, LANES[d.chargeLane] * h - 26, w, 52);
+        }
+        for (const f of S.fire) {
+          const fy = LANES[f.lane] * h;
+          const grd = g.createRadialGradient(f.x, fy, 2, f.x, fy, f.r + 10);
+          grd.addColorStop(0, '#FEF08A'); grd.addColorStop(0.5, '#FB923C'); grd.addColorStop(1, 'rgba(239,68,68,0)');
+          g.fillStyle = grd; g.beginPath(); g.arc(f.x, fy, f.r + 10, 0, Math.PI * 2); g.fill();
+        }
+        for (const gr of S.rings) {
+          const gy = LANES[gr.lane] * h;
+          g.strokeStyle = '#FDE047'; g.lineWidth = 5; g.shadowColor = '#FDE047'; g.shadowBlur = 14;
+          g.beginPath(); g.ellipse(gr.x, gy, 12, 26, 0, 0, Math.PI * 2); g.stroke(); g.shadowBlur = 0;
+        }
+        for (const sh of S.shots) { g.fillStyle = '#FDE047'; g.beginPath(); g.arc(sh.x, sh.y, 7, 0, Math.PI * 2); g.fill(); }
+        g.save();
+        if (d.hit > 0) { g.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8); g.globalAlpha = 0.6 + 0.4 * Math.sin(time * 40); }
+        if (A.Cine) A.Cine.drawBoss('dragon', g, dx, dy, Math.min(w, h) * 0.13, { t: time * 1000, flap: time * 9, mouth: d.charge > 0 ? 0.7 : 0.1 });
+        else { g.fillStyle = '#DC2626'; g.beginPath(); g.arc(dx, dy, Math.min(w, h) * 0.1, 0, Math.PI * 2); g.fill(); }
+        g.restore();
+        const bw = w * 0.5, bx = w * 0.25, by = h - 120;
+        g.fillStyle = 'rgba(0,0,0,.45)'; A.roundRect(g, bx, by, bw, 12, 6); g.fill();
+        g.fillStyle = '#22C55E'; A.roundRect(g, bx, by, Math.max(12, bw * (d.hp / d.max)), 12, 6); g.fill();
+        g.fillStyle = '#fff'; g.font = '900 10px DM Sans, sans-serif'; g.textAlign = 'center'; g.fillText('MONOTONE DRAGON', w / 2, by - 4);
+      }
+
+      function heart(g, x, y, s) {
+        g.beginPath(); g.moveTo(x, y + s * 0.9);
+        g.bezierCurveTo(x - s * 1.6, y - s * 0.2, x - s * 0.6, y - s * 1.3, x, y - s * 0.4);
+        g.bezierCurveTo(x + s * 0.6, y - s * 1.3, x + s * 1.6, y - s * 0.2, x, y + s * 0.9); g.fill();
+      }
+      function drawPlane(g, x, y, tilt, flat) {
+        g.save(); g.translate(x, y); g.rotate(tilt);
+        g.fillStyle = flat ? '#94A3B8' : '#F8FAFC';
+        g.beginPath(); g.moveTo(26, 0); g.quadraticCurveTo(10, -9, -18, -6); g.lineTo(-22, 0); g.lineTo(-18, 6); g.quadraticCurveTo(10, 9, 26, 0); g.fill();
+        g.fillStyle = flat ? '#64748B' : '#38BDF8';
+        g.beginPath(); g.moveTo(4, -3); g.lineTo(-8, -22); g.lineTo(-14, -22); g.lineTo(-8, -3); g.closePath(); g.fill();
+        g.beginPath(); g.moveTo(4, 3); g.lineTo(-8, 18); g.lineTo(-13, 18); g.lineTo(-8, 3); g.closePath(); g.fill();
+        g.beginPath(); g.moveTo(-16, -4); g.lineTo(-24, -14); g.lineTo(-26, -14); g.lineTo(-22, -2); g.closePath(); g.fill();
+        g.fillStyle = '#0EA5E9'; g.beginPath(); g.ellipse(12, -2, 6, 3, 0, 0, Math.PI * 2); g.fill();
+        g.restore();
+      }
+
+      /* ---------- end ---------- */
+      function finish(won) {
         if (S.over) return;
         S.over = true;
-        const v = api.voice.summary() || {};
-        const variety = v.variety || 0;
-        const dist = Math.round(S.dist);
-        const score = boss ? Math.round((100 - S.dragon.hp) * 10 + S.hearts * 100) : Math.round(dist + S.stars * 50 + S.swings * 5);
-        const perSec = score / Math.max(10, S.t);
-        let stars = boss ? (win ? (S.hearts === 3 ? 3 : S.hearts === 2 ? 2 : 1) : 0) : perSec >= 21 ? 3 : perSec >= 15 ? 2 : perSec >= 9 ? 1 : 0;
-        if (S.hearts <= 0 && !boss) stars = Math.min(stars, 1);
         const tg = o.target || {};
-        const goalMet = (tg.distance ? dist >= tg.distance : true) && (tg.stars ? S.stars >= tg.stars : true) && S.hearts > 0;
+        const scale = dur / 90000;
+        const dist = Math.round(S.dist);
+        let stars = dist >= 1000 * scale && S.crashes <= 1 ? 3 : dist >= 700 * scale ? 2 : dist >= 400 * scale ? 1 : 0;
+        if (S.hearts <= 0) stars = Math.min(stars, 1);
+        if (boss) stars = won ? 3 : 0;
+        const goalMet = boss ? won : (tg.distance ? dist >= tg.distance : true) && (tg.stars ? S.stars >= tg.stars : true);
+        const exprPct = S.talkMs ? Math.round(S.exprMs / S.talkMs * 100) : 0;
+        if (exprPct >= 45 && S.talkMs > 20000) S.moments.push({ t: Math.min(S.t, dur) * 0.6, cls: 'brilliant', title: 'Lively voice', text: `Your pitch moved with feeling ${exprPct}% of the time. That's what keeps a room listening.` });
         api.end({
-          score, stars, win: !!win, goalMet, distance: dist,
-          scoreLabel: boss ? 'DAMAGE' : 'POINTS',
-          metrics: boss ? [{ label: 'dragon damage', value: Math.round(100 - S.dragon.hp) + '%' }, { label: 'pitch swings', value: S.swings }, { label: 'hearts left', value: Math.max(0, S.hearts) }]
-            : [{ label: 'metres flown', value: dist }, { label: 'stars', value: S.stars }, { label: 'pitch variety', value: variety.toFixed(1) }],
-          skills: { variety: A.clamp((variety - 0.8) / 2.4, 0, 1), projection: A.clamp(v.levelAvg || 0, 0, 1) },
-          moments: S.moments.slice(0, 4),
+          score: Math.max(0, Math.round(S.score + dist)), stars, goalMet, win: won, distance: dist,
+          scoreLabel: boss ? (won ? 'DRAGON DEFEATED' : 'THE DRAGON ESCAPED') : `${dist} M FLOWN`,
+          metrics: [{ label: 'metres', value: dist }, { label: 'stars', value: S.stars }, { label: 'lively voice', value: exprPct + '%' }],
+          skills: { variety: A.clamp(exprPct / 60, 0, 1), projection: A.clamp((S.cleared - S.crashes * 0.5) / Math.max(3, S.cleared + S.crashes), 0, 1) },
+          moments: S.moments,
         });
       }
 
       const stage = api.stage({ update, draw });
-      stage.onResize = () => { bg = null; };
       return {
-        start() { showPassage(); stage.start(); },
-        stop() { offFrame(); stage.stop(); },
+        start() { stage.start(); api.hud.score(boss ? `${S.dragon.hp}` : '0 m', boss ? 'DRAGON HP' : 'DISTANCE'); },
+        stop() { offFrame(); stage.stop(); top.remove(); },
       };
     },
   };
