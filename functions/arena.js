@@ -31,7 +31,7 @@
  *   arenaSessions/{sha256}   sign-in tokens (only the hash is stored)
  *   arenaWeeks/{week_tier}   which league group is filling up
  *   arenaGroups/{week_tier_n} up to 30 players' weekly XP
- *   arenaBoards/top          all-time top 20
+ *   arenaBoards/topSigned    all-time top 20 (XP from signed rounds only)
  *   arenaMicdrop/{day}       that day's Mic Drop top 20
  *   arenaRounds/{week_pid}   a player's rounds that week, with fair-play numbers
  *   arenaConfig/prize        prize week on/off (set by admins)
@@ -69,6 +69,8 @@ const MAX_ROUNDS_HOUR = 40; // a round takes at least a minute with its screens
 const PRIZE_DAY_CAP = 800; // league XP a day in prize weeks (admins can change it)
 const LOG_MAX = 500; // rounds kept per player per week for Prize check
 const DAY_MS = 864e5;
+// The public XP leaderboard: XP from signed rounds only (a new list; the old one counted every round).
+const TOP_BOARD = "arenaBoards/topSigned";
 const MODES = ["free", "journey", "workout", "micdrop", "drill", "boss"];
 const MAX_KEYS = 6; // contest signing keys kept per player (phones, reinstalls)
 const IST_MS = 5.5 * 3600e3;
@@ -539,6 +541,7 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
     let leagueGain = 0;
     let rounds = 0;
     let micdrop = null;
+    let sxpGain = 0; // XP from rounds signed by a trusted phone running the official app
     const spans = (Array.isArray(p.spans) ? p.spans : []).slice(-80);
     const logs = [];
     const list = (Array.isArray(d.rounds) ? d.rounds : []).slice(0, 50)
@@ -583,10 +586,15 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
         const v = ATTEST.verifyRound(r.sg, keyRec ? { ...keyRec, kid: kidR } : null);
         if (v.ok && v.payload.r.rid === r.rid) { sig = "ok"; pl = v.payload; rc = v.payload.r; } else sig = keyRec ? "bad" : "none";
       }
-      const j = CONTEST.judgeRound(rc, pl, keyStatus(keyRec, cfg.app.sigs), sig, { ctr: kidR && ctrs[kidR] != null ? ctrs[kidR] : null, clk: kidR ? clks[kidR] : null }, now);
+      const kst = keyStatus(keyRec, cfg.app.sigs);
+      const j = CONTEST.judgeRound(rc, pl, kst, sig, { ctr: kidR && ctrs[kidR] != null ? ctrs[kidR] : null, clk: kidR ? clks[kidR] : null }, now);
       // A signed round belongs to the account that was signed in when it was played, so one
       // phone's round can't be counted for a second account as well.
       if (sig === "ok" && String(rc.acct || "") !== pid) { j.q = false; j.why.unshift("acct"); }
+      // Public lists (XP leaderboard, Mic Drop) only use rounds a trusted phone signed for this
+      // account, so scripted fake rounds can't put anyone there.
+      const trustedRound = sig === "ok" && !!(kst && kst.ok && kst.trusted) && String(rc.acct || "") === pid;
+      if (trustedRound) sxpGain += add;
       if (flag === "overlap" || flag === "rate") { j.q = false; j.why.push(flag); }
       if (sig === "ok") {
         ctrs[kidR] = Math.max(Number(ctrs[kidR]) || 0, Number(pl.ctr) || 0);
@@ -624,7 +632,7 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
         env: { adb: env.adb ? 1 : 0, devopt: env.devopt ? 1 : 0, dbg: env.dbg ? 1 : 0, su: env.su ? 1 : 0, tk: env.tk ? 1 : 0, emu: env.emu ? 1 : 0 },
         t0: pl ? Number(pl.t0) || 0 : 0, t1: pl ? Number(pl.t1) || 0 : 0, app: pl && typeof pl.app === "string" ? pl.app.slice(0, 20) : "",
       } });
-      if (r.mode === "micdrop" && (r.micdrop === today || r.micdrop === yesterday) && flag !== "overlap" && flag !== "rate") {
+      if (trustedRound && r.mode === "micdrop" && (r.micdrop === today || r.micdrop === yesterday) && flag !== "overlap" && flag !== "rate") {
         const score = clampInt(r.score, 0, 1000);
         if (!micdrop || score > micdrop.s) micdrop = { day: r.micdrop, s: score, g: cleanGrid(r.grid) };
       }
@@ -675,7 +683,7 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
     const upd = {
       dk, ctrs, clks, devs: [...devSet].slice(-10), cb, cr: cr.slice(-30), cq, days: trimDays(days, 150), hours, wdays, gmix, nq, aiN, ver,
       use: trimDays(use, 150),
-      name, avatar, xp, tier, group, weekXp, lastResult, resultWeek,
+      name, avatar, xp, sxp: (p.sxp || 0) + sxpGain, tier, group, weekXp, lastResult, resultWeek,
       week: group ? week : "",
       day: today, dayXp, lday: today, ldayXp: lday, spans: spans.slice(-80), rounds: (p.rounds || 0) + rounds,
       streak: d.state && d.state.streak != null ? clampInt(d.state.streak, 0, 3650) : (p.streak || 0),
@@ -684,7 +692,7 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
       pub, keys: nameKeys(name), card: cleanCard(d.card, p.card || null),
     };
     tx.update(pref, upd);
-    return { p: { ...p, ...upd }, gained, micdrop, renamed: name !== p.name || avatar !== p.avatar, qual, qGained: logDocs.some((x) => x.data.q) };
+    return { p: { ...p, ...upd }, gained, sxpGain, micdrop, renamed: name !== p.name || avatar !== p.avatar, qual, qGained: logDocs.some((x) => x.data.q) };
   });
   if (res.gone) throw new HttpsError("unauthenticated", "Please sign in again.");
   const p = res.p;
@@ -693,8 +701,8 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
   // 4. Boards (small top-20 lists in one document each).
   const entry = { p: pid, n: p.name, a: p.avatar, c: !!p.club, l: level, u: p.pub };
   const boardUpdates = [];
-  if ((res.gained > 0 || res.renamed) && !p.hideBoard && !p.dq) {
-    boardUpdates.push(upsertTop(db().doc("arenaBoards/top"), { ...entry, x: p.xp }, (r) => r.x));
+  if ((res.sxpGain > 0 || (res.renamed && p.sxp > 0)) && !p.hideBoard && !p.dq) {
+    boardUpdates.push(upsertTop(db().doc(TOP_BOARD), { ...entry, x: p.sxp }, (r) => r.x));
   }
   if (res.micdrop) {
     boardUpdates.push(upsertTop(db().doc(`arenaMicdrop/${res.micdrop.day}`), { ...entry, s: res.micdrop.s, g: res.micdrop.g }, (r) => r.s, true));
@@ -703,7 +711,7 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
 
   const [gs, top, md] = await Promise.all([
     p.group ? db().doc(`arenaGroups/${p.group}`).get() : null,
-    db().doc("arenaBoards/top").get(),
+    db().doc(TOP_BOARD).get(),
     db().doc(`arenaMicdrop/${today}`).get(),
   ]);
 
@@ -887,7 +895,7 @@ exports.arenaAdmin = onCall({ cors: true, timeoutSeconds: 120, memory: "512MiB" 
     const on = !!d.on;
     await db().doc(`arenaPlayers/${pid}`).update(action === "hide" ? { hideBoard: on } : { dq: on });
     if (on) {
-      const tref = db().doc("arenaBoards/top");
+      const tref = db().doc(TOP_BOARD);
       await db().runTransaction(async (tx) => {
         const t = await tx.get(tref);
         if (t.exists) tx.set(tref, { list: (t.data().list || []).filter((r) => r.p !== pid) }, { merge: true });
