@@ -150,7 +150,7 @@ Everything except notifications works without this.
 
 A game section on the app's home screen (the purple **Unscripted Arena** card,
 and a banner on the member home). Anyone can play without signing in. Files:
-`app/src/main/assets/app/arena/` plus `ArenaFace.java` and `ArenaSpeech.java`.
+`app/src/main/assets/app/arena/` plus `ArenaFace.java`, `ArenaSpeech.java` and `ArenaAsr.java`.
 
 - **Seven games**, all driven by your voice and analysed on the phone (nothing
   is recorded or uploaded): Living Audience, Voice Flight, Pause Rhythm,
@@ -165,6 +165,23 @@ and a banner on the member home). Anyone can play without signing in. Files:
 - **Sign-up** is email + a 6-digit code. It saves progress and joins the
   weekly leagues (Bronze → Diamond, top 7 move up every Monday). Club members
   (anyone with a website login) get a ⭐.
+- **Content checks** (`judge.js`, `ArenaAsr.java`): with the optional speech
+  pack (Vosk, about 36 MB, downloaded once in the app from alphacephei.com),
+  the phone turns speech into words offline and the games check them. Random
+  words earn no stars, off-topic talk earns less, the reading games only
+  move on for the words on screen, and Word Forge checks the spoken sentence.
+- **Prize weeks** (fair play for cash prizes): an admin turns them on in the
+  admin dashboard → More → **Arena prize check**. League points then only come
+  from rounds where the front camera sees the player's lips move with the
+  voice (`A.Live` in `engine.js`, lip outlines from ML Kit) and the speech pack
+  finds real sentences, up to a daily cap. The same page lists the week's top
+  speakers with their numbers (rounds that didn't count and why, chatbot-style
+  phrases, looking away while speaking, impossible timing) so admins can
+  verify or disqualify. The server also checks timing for everyone: rounds
+  can't overlap, at most 40 an hour, XP must fit the round's length. These
+  checks stop recordings, AI voices and random words, but the app is open
+  source, so a determined programmer could fake what it reports: watch the
+  top speakers play one round live before giving prizes.
 
 ### Setting up Arena sign-up (one time)
 
@@ -189,7 +206,9 @@ The games work without this; only "Save progress · sign up" and leagues need it
 4. `firebase.json` must say `"runtime": "nodejs22"`.
 
 No database rule changes are needed: the Arena's collections (`arena…`) can
-only be read and written by these functions.
+only be read and written by these functions. Prize check uses two more
+functions in `functions/arena.js` (`arenaPrizeReport`, `arenaPrizeMark`); they
+only answer admins (role `admin` or `core` in `users/{uid}`, as in the rules).
 
 ## The app's own screens
 

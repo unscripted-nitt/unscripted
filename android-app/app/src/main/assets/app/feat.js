@@ -400,6 +400,149 @@
     })(start);
   }
 
+  // Falling red hearts that crack in two, over a dim vignette (rank drops).
+  function heartbreakFx(lite) {
+    const c = document.createElement('canvas');
+    c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483000;pointer-events:none';
+    document.body.appendChild(c);
+    const g = c.getContext('2d');
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const W = (c.width = innerWidth * dpr), H = (c.height = innerHeight * dpr);
+    const N = lite ? 14 : 24;
+    const hearts = Array.from({ length: N }, (_, i) => {
+      const s = (24 + Math.random() * 22) * dpr;
+      return {
+        x: (0.06 + Math.random() * 0.88) * W, y: -s * 2 - Math.random() * H * 0.15,
+        s, vy: (55 + Math.random() * 55) * dpr, delay: i * (2600 / N) + Math.random() * 200,
+        sway: Math.random() * 6.28, rot: (Math.random() - 0.5) * 0.4,
+        breakY: (0.1 + Math.random() * 0.24) * H, broken: 0, shards: [],
+      };
+    });
+    const heart = (s) => {
+      g.beginPath();
+      g.moveTo(0, s * 0.38);
+      g.bezierCurveTo(-s * 1.05, -s * 0.25, -s * 0.55, -s * 1.0, 0, -s * 0.42);
+      g.bezierCurveTo(s * 0.55, -s * 1.0, s * 1.05, -s * 0.25, 0, s * 0.38);
+      g.closePath();
+    };
+    // Zig-zag crack down the middle; side = -1 keeps the left half, 1 the right.
+    const half = (s, side) => {
+      g.beginPath();
+      const pts = [[0, -s * 0.5], [s * 0.12, -s * 0.22], [-s * 0.1, -s * 0.02], [s * 0.1, s * 0.18], [0, s * 0.45]];
+      g.moveTo(side * s * 1.4, -s * 1.2);
+      pts.forEach(([x, y]) => g.lineTo(x, y));
+      g.lineTo(side * s * 1.4, s * 1.2);
+      g.closePath();
+      g.clip();
+    };
+    const paint = (s) => {
+      const gr = g.createLinearGradient(-s, -s, s, s);
+      gr.addColorStop(0, '#FF5A5F'); gr.addColorStop(1, '#C1121F');
+      heart(s); g.fillStyle = gr; g.fill();
+      g.globalAlpha *= 0.35; g.fillStyle = '#fff';
+      g.beginPath(); g.ellipse(-s * 0.42, -s * 0.48, s * 0.16, s * 0.09, -0.6, 0, 6.29); g.fill();
+    };
+    const t0 = performance.now();
+    const END = 7200;
+    (function frame(now) {
+      const t = now - t0;
+      g.clearRect(0, 0, W, H);
+      // Dim, slightly red vignette.
+      const v = Math.min(1, t / 600) * Math.min(1, Math.max(0, (END - t) / 900));
+      const vg = g.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.2, W / 2, H * 0.45, Math.max(W, H) * 0.75);
+      vg.addColorStop(0, 'rgba(30,0,0,0)'); vg.addColorStop(1, `rgba(30,0,4,${0.55 * v})`);
+      g.fillStyle = vg; g.fillRect(0, 0, W, H);
+      for (const h of hearts) {
+        if (t < h.delay) continue;
+        const dt = 1 / 60;
+        h.y += h.vy * dt;
+        h.sway += dt * 2.2;
+        if (!h.broken && h.y > h.breakY) {
+          h.broken = 0.0001;
+          for (let k = 0; k < 4; k++) h.shards.push({ x: 0, y: 0, vx: (Math.random() - 0.5) * 160 * dpr, vy: -(40 + Math.random() * 90) * dpr, r: Math.random() * 6 });
+        }
+        const x = h.x + Math.sin(h.sway) * 10 * dpr;
+        const fade = Math.max(0, Math.min(1, (H - h.y) / (H * 0.18)));
+        g.save();
+        g.translate(x, h.y);
+        g.rotate(h.rot + Math.sin(h.sway) * 0.08);
+        g.globalAlpha = 0.95 * fade;
+        if (!h.broken) paint(h.s);
+        else {
+          h.broken = Math.min(1, h.broken + dt * 1.6);
+          const k = h.broken;
+          for (const side of [-1, 1]) {
+            g.save();
+            g.translate(side * k * h.s * 0.35, k * k * h.s * 0.3);
+            g.rotate(side * k * 0.45);
+            half(h.s, side);
+            paint(h.s);
+            g.restore();
+          }
+          g.fillStyle = '#FF8A8A';
+          for (const p of h.shards) {
+            p.vy += 300 * dpr * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.r += dt * 8;
+            g.save(); g.translate(p.x, p.y); g.rotate(p.r);
+            g.globalAlpha = 0.9 * fade * (1 - k * 0.6);
+            g.beginPath(); g.moveTo(0, -3 * dpr); g.lineTo(3 * dpr, 3 * dpr); g.lineTo(-3 * dpr, 2 * dpr); g.fill();
+            g.restore();
+          }
+        }
+        g.restore();
+      }
+      if (t < END) requestAnimationFrame(frame); else c.remove();
+    })(t0);
+  }
+
+  // "Wah wah wah waaah": a muted trombone, four falling notes, the last one wobbling.
+  function sadTrombone(ac, out, vol = 0.16) {
+    const notes = [[0, 0.44, 196.0], [0.48, 0.44, 185.0], [0.96, 0.44, 174.6], [1.44, 1.7, 164.8]];
+    notes.forEach(([at, dur, f], i) => {
+      const t = ac.currentTime + 0.06 + at;
+      const flt = ac.createBiquadFilter();
+      flt.type = 'lowpass'; flt.Q.value = 7;
+      flt.frequency.setValueAtTime(320, t);
+      flt.frequency.linearRampToValueAtTime(1250, t + 0.13);
+      flt.frequency.linearRampToValueAtTime(520, t + dur);
+      const gn = ac.createGain();
+      gn.gain.setValueAtTime(0.0001, t);
+      gn.gain.linearRampToValueAtTime(vol, t + 0.05);
+      gn.gain.setValueAtTime(vol, t + dur - 0.1);
+      gn.gain.linearRampToValueAtTime(0.0001, t + dur);
+      flt.connect(gn).connect(out);
+      [1, 1.006].forEach((d) => {
+        const o = ac.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(f * d, t);
+        if (i === 3) {
+          o.frequency.linearRampToValueAtTime(f * d * 0.93, t + dur);
+          const lfo = ac.createOscillator(); const lg = ac.createGain();
+          lfo.frequency.value = 5.2; lg.gain.value = f * 0.03;
+          lfo.connect(lg).connect(o.frequency);
+          lfo.start(t + 0.3); lfo.stop(t + dur);
+        }
+        o.connect(flt); o.start(t); o.stop(t + dur + 0.05);
+      });
+    });
+  }
+
+  /** A rank drop: broken red hearts and a sad trombone (instead of applause). */
+  function heartbreak() {
+    haptic('heavy');
+    // The website draws grey hearts on its own canvas; keep it out of sight while ours fall.
+    const hideSite = () => { const sc = document.getElementById('celebrationCanvas'); if (sc) sc.style.opacity = '0'; };
+    hideSite();
+    const iv = setInterval(hideSite, 150);
+    setTimeout(() => clearInterval(iv), 10500);
+    heartbreakFx(false);
+    if (!settings.sounds) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === 'suspended') audio.resume();
+      sadTrombone(audio, audio.destination);
+    } catch (_) { /* no audio */ }
+  }
+
   function celebrate(title, body, power = 1) {
     haptic('celebrate');
     confetti(power);
@@ -412,8 +555,9 @@
     new MutationObserver((muts) => {
       for (const m of muts) for (const n of m.addedNodes) {
         if (n.nodeType === 1 && n.classList && n.classList.contains('celeb-toast')) {
-          haptic(n.className.includes('broken') ? 'heavy' : 'celebrate');
-          if (!n.className.includes('broken')) applause();
+          if (n.classList.contains('rankdown-toast')) { heartbreak(); continue; }
+          haptic('celebrate');
+          applause();
         }
       }
     }).observe(document.body, { childList: true });
@@ -731,18 +875,20 @@
 
   const UX = {
     KIND, $, $$, esc, sleep, send, call, haptic, toast, sheet, addMore, ICON, settings, saveSettings, readJson, writeJson,
-    user, fs, autoId, club, testNotifications, loadClub, onClub, statsFor, leaderboard, streakFor, nextMeet, myRolesIn, meetStart, timeLabel,
-    isPast, isUpcoming, roleKind, userById, userByName, celebrate, confetti, applause, registerPush, D,
+    user, idToken, fs, autoId, club, testNotifications, loadClub, onClub, statsFor, leaderboard, streakFor, nextMeet, myRolesIn, meetStart, timeLabel,
+    isPast, isUpcoming, roleKind, userById, userByName, celebrate, confetti, applause, heartbreak, registerPush, D,
     get uid() { return me ? me.uid : ''; },
   };
   window.UX = UX;
 
   if (/\bArena\/\d/.test(navigator.userAgent)) {
-    addMore({ group: 'Play', label: 'Unscripted Arena', icon: ICON('<path d="M7 9.5h3M8.5 8v3M15 9h.01M17 11h.01"/><path d="M6.5 5h11a4.5 4.5 0 0 1 4.4 5.4l-1.2 6a3 3 0 0 1-5.2 1.4L13.4 15h-2.8l-2.1 2.8a3 3 0 0 1-5.2-1.4l-1.2-6A4.5 4.5 0 0 1 6.5 5z"/>'), onClick: () => { location.href = '/app/arena/index.html'; } });
+    addMore({ key: 'arena', group: 'Practice & progress', label: 'Unscripted Arena', icon: ICON('<path d="M7 9.5h3M8.5 8v3M15 9h.01M17 11h.01"/><path d="M6.5 5h11a4.5 4.5 0 0 1 4.4 5.4l-1.2 6a3 3 0 0 1-5.2 1.4L13.4 15h-2.8l-2.1 2.8a3 3 0 0 1-5.2-1.4l-1.2-6A4.5 4.5 0 0 1 6.5 5z"/>'), onClick: () => { location.href = '/app/arena/index.html'; } });
   }
-  addMore({ group: 'App', label: 'App settings', icon: ICON('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'), onClick: openSettings });
+  addMore({ key: 'settings', group: 'Settings', label: 'App settings', icon: ICON('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'), onClick: openSettings });
 
-  addMore({ group: 'App', label: 'Test notifications', icon: ICON('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>'), onClick: () => testNotifications() });
+  // (Phones on an older app version don't have the intro file yet: no button for them.)
+  if (window.UXIntro) addMore({ key: 'intro', group: 'Settings', label: 'Watch Echo\'s intro', icon: ICON('<path d="M5 4.5v15l14-7.5z"/>'), onClick: () => window.UXIntro.play() });
+  addMore({ key: 'testpush', group: 'Settings', label: 'Test notifications', icon: ICON('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>'), onClick: () => testNotifications() });
 
   // Log out: stop this phone's notifications and forget the session first.
   ['doLogout', 'doGuestLogout'].forEach((fn) => {
@@ -756,9 +902,17 @@
   });
 
   async function start() {
+    watchSiteCelebrations();
+    // Signed-in people who updated the app meet Echo once too.
+    setTimeout(() => {
+      try {
+        if (localStorage.getItem('ux-intro-seen') || !window.UXIntro) return;
+        localStorage.setItem('ux-intro-seen', String(Date.now()));
+        window.UXIntro.play();
+      } catch (_) { /* storage off */ }
+    }, 1200);
     const u = await user();
     if (!u) return;
-    watchSiteCelebrations();
 
     // Instant start: last known dashboard on screen at once, live data replaces it.
     const snap = restoreOffline();

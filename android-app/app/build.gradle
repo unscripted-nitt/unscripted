@@ -31,6 +31,13 @@ android {
         targetSdk 35
         versionCode buildNumber
         versionName "1.0.${buildNumber}"
+        // Native code only for phones (keeps the APK small); the speech library ships for these.
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+
+    // Compress native libraries inside the APK (smaller download).
+    packaging {
+        jniLibs { useLegacyPackaging true }
     }
 
     signingConfigs {
@@ -77,4 +84,7 @@ dependencies {
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     // Arena: which way the player faces (model lives in Google Play services, ~0.8 MB in the app).
     implementation 'com.google.android.gms:play-services-mlkit-face-detection:17.1.0'
+    // Arena: offline speech-to-text for content checks (Vosk; its ~36 MB model downloads on request).
+    implementation 'com.alphacephei:vosk-android:0.3.75'
+    implementation 'net.java.dev.jna:jna:5.18.1@aar'
 }

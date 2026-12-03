@@ -8,6 +8,11 @@
   const sylCount = (t) => Math.max(1, Math.round((t.toLowerCase().match(/[aeiouy]+/g) || []).length * 0.95));
 
   A.games.racer = {
+    // The words speech-to-text should expect: the lines of every track.
+    asrWords() {
+      if (!A.Judge) return null;
+      return [...new Set(A.PACE_TRACKS.flatMap((tr) => tr.flatMap(([, t]) => A.Judge.tokens(t))))].concat(['[unk]']);
+    },
     how() {
       return ['Read the line in the middle of the screen out loud. It drives your car.', '<b>Straights</b>: a brisk, steady pace. <b>Corners</b>: slow down and stress the words.', 'At a <b>pit stop</b>, pause for a full second. Keep the needle in the green!'];
     },
@@ -27,6 +32,7 @@
         .gr-tag{display:inline-block;padding:4px 10px;border-radius:100px;font-size:11px;font-weight:900;letter-spacing:.12em;background:rgba(255,255,255,.12);color:#D1FAE5}
         .gr-tag.c{background:#B45309;color:#FEF3C7}.gr-tag.t{background:#0369A1;color:#E0F2FE}
         .gr-line{margin-top:10px;font-size:22px;line-height:1.45;font-weight:800;color:#fff;min-height:64px;animation:grIn .35s}
+        .gr-w{font-style:normal;transition:color .15s}.gr-w.said{color:#86EFAC}
         @keyframes grIn{from{opacity:0;transform:translateY(10px)}}
         .gr-next{margin-top:6px;font-size:14px;font-weight:700;color:rgba(255,255,255,.4);min-height:20px}
         .gr-pace{position:relative;height:16px;margin:14px 6px 26px;border-radius:8px;background:rgba(255,255,255,.12)}
@@ -44,14 +50,39 @@
         S.seg = 0;
         startSeg();
       }
+      // Content: the car only moves on for the words on screen (offline speech-to-text).
+      const asr = api.asr || null;
+      S.checked = 0; S.onScript = 0; S.offLines = 0;
+      function follow() {
+        if (!asr || !S.follow) return;
+        const heard = asr.heard();
+        S.al = S.follow.align(heard.slice(S.wordBase).map((x) => x.w));
+        S.heardTokens = heard.length - S.wordBase;
+        const ws = tpLine.querySelectorAll('.gr-w');
+        for (let i = 0; i < ws.length; i++) ws[i].classList.toggle('said', i < S.al.pos);
+      }
+      const offAsr = asr ? asr.onUpdate(follow) : () => {};
+      // Has the reader said enough of this line's words? (true when there's nothing to check)
+      function lineRead() {
+        if (!asr || !asr.on || !S.follow || (S.heardTokens || 0) < 3) return true;
+        return S.al.matched / Math.max(1, S.al.total) >= 0.5;
+      }
+      const onScriptNow = () => !asr || !asr.on || !S.follow || (S.heardTokens || 0) < 3 || S.al.matched >= Math.max(1, S.al.extra * 0.8);
       function startSeg() {
         const sg = S.segs[S.seg];
+        S.follow = sg.k !== 't' && A.Judge ? A.Judge.follower(sg.text) : null;
+        S.wordBase = asr ? asr.heard().length : 0;
+        S.al = { pos: 0, matched: 0, extra: 0, total: 1 };
+        S.heardTokens = 0;
+        S.warned = false;
+        S.segJudged = false;
         S.segSyl = 0;
         S.segNeed = sg.k === 't' ? 0 : sylCount(sg.text);
         S.pit = sg.k === 't' ? { start: S.t, ok: false } : null;
         tpTag.textContent = sg.k === 's' ? 'STRAIGHT · BRISK PACE' : sg.k === 'c' ? 'CORNER · SLOW & STRONG' : 'PIT STOP · PAUSE';
         tpTag.className = 'gr-tag ' + sg.k;
-        tpLine.textContent = sg.k === 't' ? '⏸  Pause for one second…' : sg.text;
+        if (sg.k === 't') tpLine.textContent = '⏸  Pause for one second…';
+        else tpLine.innerHTML = sg.text.split(/\s+/).map((w) => `<i class="gr-w">${A.esc(w)}</i>`).join(' ');
         tpLine.style.animation = 'none'; void tpLine.offsetWidth; tpLine.style.animation = '';
         const nx = S.segs[S.seg + 1];
         tpNext.textContent = nx ? (nx.k === 't' ? 'Next: pit stop' : nx.text.split(' ').slice(0, 6).join(' ') + '…') : 'Next: new lap';
@@ -60,7 +91,17 @@
         if (band) { tpZone.style.left = toPct(band[0]) + '%'; tpZone.style.width = (toPct(band[1]) - toPct(band[0])) + '%'; }
         if (sg.k === 'c') api.haptic('tick');
       }
+      // A line that wasn't the script (counted once per line).
+      function offLine() {
+        S.checked++; S.segJudged = true;
+        if (++S.offLines === 2) S.moments.push({ t: S.t, cls: 'mistake', title: 'Words off the script', text: 'The car follows the words on screen. Read each line as written.', kind: 'offscript' });
+      }
       function nextSeg() {
+        // Score the line we're leaving: was it the script?
+        const sg = S.segs[S.seg];
+        if (sg && sg.k !== 't' && !S.segJudged && asr && asr.on && S.follow && (S.heardTokens || 0) >= 3 && S.t >= api.warmMs) {
+          if (S.al.matched / Math.max(1, S.al.total) >= 0.5) { S.checked++; S.onScript++; } else offLine();
+        }
         S.segsDone++;
         S.seg++;
         if (S.seg >= S.segs.length) { S.laps++; S.track++; api.hud.float('Lap complete!', '#86EFAC', 36); api.sfx.good(); loadTrack(); }
@@ -72,7 +113,13 @@
         if (e.type === 'syllable') { S.syl.push(e.t); S.segSyl++; }
         const sg = S.segs[S.seg];
         if (!sg) return;
-        if (e.type === 'speechEnd' && sg.k !== 't' && S.segSyl >= S.segNeed * 0.8) nextSeg();
+        if (e.type === 'speechEnd' && sg.k !== 't' && S.segSyl >= S.segNeed * 0.8) {
+          if (lineRead()) nextSeg();
+          else if (!S.warned) {
+            S.warned = true; api.hud.float('Read the line on screen!', '#FCA5A5', 48); api.sfx.miss();
+            if (S.t >= api.warmMs) offLine();
+          }
+        }
       });
       const offFrame = api.onFrame((L) => {
         if (S.over) return;
@@ -101,9 +148,11 @@
           }
         } else if (L.speaking && S.pace > 0) {
           const [lo, hi] = BAND[sg.k];
-          if (L.t >= api.warmMs) { S.timed += 20; if (S.pace >= lo && S.pace <= hi) S.inZone += 20; }
-          // Long readings: move on if they've clearly finished the words.
-          if (S.segSyl >= S.segNeed * 1.4) nextSeg();
+          // Pace only counts while you're reading the script.
+          if (L.t >= api.warmMs) { S.timed += 20; if (S.pace >= lo && S.pace <= hi && onScriptNow()) S.inZone += 20; }
+          // Long readings: move on if they've clearly finished the words (or have gone far past them).
+          if (S.segSyl >= S.segNeed * 1.4 && lineRead()) nextSeg();
+          else if (S.segSyl >= S.segNeed * 2.4) nextSeg();
         }
         if (L.t >= maxMs) api.wrapUp(finish);
       });
@@ -201,6 +250,7 @@
         const v = api.voice.summary() || {};
         const tg = o.target || {};
         api.end({
+          content: A.Judge ? A.Judge.reading(S.checked, S.onScript) : null,
           score: Math.round(zone * 8 + S.segsDone * 30 + S.pitsOk * 50), stars, zone, goalMet: tg.zone ? zone >= tg.zone && S.timed >= 15000 : true,
           metrics: [{ label: 'in the zone', value: zone + '%' }, { label: 'average pace', value: (v.wpm || Math.round(S.shown)) + ' wpm' }, { label: 'pit stops', value: `${S.pitsOk}/${S.pits}` }],
           skills: { pace: zone / 100, pauses: S.pits ? S.pitsOk / S.pits : 0.5 },
@@ -208,7 +258,7 @@
         });
       }
       const stage = api.stage({ update, draw });
-      return { start() { loadTrack(); stage.start(); }, stop() { offEvent(); offFrame(); stage.stop(); tp.remove(); css.remove(); } };
+      return { start() { loadTrack(); stage.start(); }, stop() { offEvent(); offFrame(); offAsr(); stage.stop(); tp.remove(); css.remove(); } };
     },
   };
 })();

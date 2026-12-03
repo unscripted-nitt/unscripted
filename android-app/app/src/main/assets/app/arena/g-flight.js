@@ -55,8 +55,9 @@
       const top = document.createElement('div');
       top.className = 'ga-topic';
       top.innerHTML = `<small>TALK ABOUT · TAP TO CHANGE</small><span>${A.esc(topic)}</span>`;
-      top.addEventListener('click', () => { topic = A.pick(A.TOPICS, r); top.querySelector('span').textContent = topic; api.haptic('tick'); });
+      top.addEventListener('click', () => { topic = A.pick(A.TOPICS, r); top.querySelector('span').textContent = topic; api.haptic('tick'); if (api.setTopic) api.setTopic(topic); });
       api.root.appendChild(top);
+      if (api.setTopic) api.setTopic(topic);
 
       const W = () => api.root.clientWidth, H = () => api.root.clientHeight;
       const px = () => W() * 0.26;

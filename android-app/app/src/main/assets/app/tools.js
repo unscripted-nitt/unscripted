@@ -27,6 +27,7 @@
     story: ICON('<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>'),
     share: ICON('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>'),
     poll: ICON('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+    crown: ICON('<path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z"/><path d="M5 19h14"/>'),
   };
 
   /* ───────────────────────── share cards (1080×1920 canvas) ───────────────────────── */
@@ -46,12 +47,23 @@
     const c = document.createElement('canvas'); c.width = 1080; c.height = 1920;
     const ctx = c.getContext('2d');
     try { await document.fonts.ready; } catch (_) { /* ignore */ }
-    const g = ctx.createLinearGradient(0, 0, 1080, 1920);
-    g.addColorStop(0, '#1A1411'); g.addColorStop(0.55, '#24170F'); g.addColorStop(1, '#3A1A08');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920);
-    const glow = ctx.createRadialGradient(880, 300, 20, 880, 300, 900);
-    glow.addColorStop(0, 'rgba(255,87,14,0.55)'); glow.addColorStop(1, 'rgba(255,87,14,0)');
-    ctx.fillStyle = glow; ctx.fillRect(0, 0, 1080, 1920);
+    ctx.fillStyle = '#141110'; ctx.fillRect(0, 0, 1080, 1920);
+    // A framed abstract print (orange, black, cream), different for every card.
+    if (window.UXArt) {
+      const kinds = ['arches', 'curve', 'orbit', 'cutout', 'split', 'nest', 'waves'];
+      const seed = Date.now() % 997;
+      ctx.save();
+      ctx.beginPath(); ctx.roundRect(90, 262, 900, 250, 34); ctx.clip();
+      window.UXArt.paint(ctx, kinds[seed % kinds.length], seed, 90, 262, 900, 250, { tone: seed % 3 === 0 ? 'paper' : seed % 3 === 1 ? 'ember' : 'ink' });
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(243,238,232,0.12)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(90, 262, 900, 250, 34); ctx.stroke();
+      // A quiet echo of it at the foot of the card.
+      window.UXArt.paint(ctx, 'waves', seed + 1, 0, 1700, 1080, 220, { tone: 'clear', quiet: true, grain: false, alpha: 0.35 });
+    } else {
+      const glow = ctx.createRadialGradient(880, 300, 20, 880, 300, 900);
+      glow.addColorStop(0, 'rgba(255,87,14,0.55)'); glow.addColorStop(1, 'rgba(255,87,14,0)');
+      ctx.fillStyle = glow; ctx.fillRect(0, 0, 1080, 1920);
+    }
     const mark = await loadImg('/app/img/mark.png');
     if (mark) ctx.drawImage(mark, 90, 110, 110, 110 * (mark.height / mark.width || 1));
     ctx.fillStyle = '#F3EEE8'; ctx.font = '800 46px Outfit, Poppins, sans-serif'; ctx.textBaseline = 'middle';
@@ -546,6 +558,11 @@
       clearTimeout(timer);
       $$('.ux-story-bars > span', s.body).forEach((b, k) => { b.className = k < i ? 'done' : k === i ? 'on' : ''; });
       const slide = $('[data-slide]', s.body);
+      const story = $('.ux-story', s.body);
+      if (story && window.UXArt) {
+        const kinds = ['arches', 'orbit', 'curve', 'grid', 'cutout', 'split', 'nest', 'waves'];
+        story.style.setProperty('--art', window.UXArt.url(kinds[i % kinds.length], i + 3, { w: 400, h: 520, tone: 'clear', quiet: true }));
+      }
       if (i < slides.length) {
         const sl = slides[i];
         slide.innerHTML = `<small>${esc(sl.k)}</small><h2 class="${sl.t.length > 8 ? 'long' : ''}">${esc(sl.t)}</h2><p>${esc(sl.d)}</p>`;
@@ -744,28 +761,156 @@
     }
   }
 
+  /* ───────────────────────── Arena prize check (admins) ───────────────────────── */
+  // Prize weeks for the Arena's leagues: turn them on or off, look over the top
+  // speakers' fair-play numbers, verify or disqualify. Talks to two Cloud
+  // Functions with the admin's own sign-in (they check the admin role).
+
+  const FN = 'https://asia-south1-unscripted-website.cloudfunctions.net/';
+  async function callable(name, data) {
+    const res = await fetch(FN + name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + await UX.idToken() },
+      body: JSON.stringify({ data }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || j.error) { const e = new Error((j.error && j.error.message) || 'Server error'); e.status = j.error && j.error.status; throw e; }
+    return j.result;
+  }
+  const RISK = { clean: ['Looks fair', '#16A34A'], check: ['Worth a check', '#D97706'], suspicious: ['Suspicious', '#DC2626'], none: ['No rounds yet', '#8A8178'] };
+  const WHY = { lips: 'lips didn\'t move with the voice', camera: 'camera off', face: 'face not in view', content: 'random words or off script', pack: 'no speech pack', forge: 'Word Forge not said aloud', old: 'old app version' };
+  const NOTE = { lips: 'weak lip match', ai: 'chatbot-style phrases', looking: 'looking away while speaking', content: 'off topic or unclear' };
+  const FLAG = { overlap: 'overlapping rounds', rate: 'over 40 rounds an hour', short: 'very short rounds', cap: 'more XP than the round length allows' };
+  const GAME = { audience: 'Living Audience', flight: 'Flight', pause: 'Pause', mines: 'Filler Mines', racer: 'Pace Racer', hotseat: 'Hot Seat', forge: 'Word Forge' };
+  const pzTime = (ms) => new Date(ms).toLocaleString('en-IN', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+
+  async function prizeCheck() {
+    let which = 'this';
+    let data = null;
+    const s = sheet('<div class="ux-pz" data-root></div>', { title: 'Arena prize check', full: true });
+    const root = $('[data-root]', s.body);
+
+    async function load() {
+      root.innerHTML = '<div class="ux-pz-wait"><span></span>Loading the leagues…</div>';
+      try { data = await callable('arenaPrizeReport', { week: which }); render(); } catch (e) {
+        root.innerHTML = `<p class="ux-note">${esc(e.status === 'PERMISSION_DENIED' ? 'Only club admins can open Prize check.' : 'Couldn\'t load it. Check your connection and try again.')}</p><button class="ux-btn ux-btn-ghost" type="button" data-retry>Try again</button>`;
+        $('[data-retry]', root).addEventListener('click', load);
+      }
+    }
+
+    function row(r, i) {
+      const [label, color] = RISK[r.sum.risk] || RISK.none;
+      const m = r.mark;
+      const cam = r.sum.rounds ? Math.round(r.sum.cam / r.sum.rounds * 100) : 0;
+      return `<div class="ux-pz-row" data-i="${i}">
+        <button class="ux-pz-top" type="button" data-open><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span>
+          <span class="nm"><b>${esc(r.name)}${r.club ? ' ⭐' : ''}</b><small>${esc((data.tiers || [])[r.tier] || '')} · ${r.sum.rounds} rounds · ${r.sum.counted} counted${r.sum.rounds ? ` · camera ${cam}%` : ''}</small></span>
+          <span class="xp">${r.xp}<small>XP</small></span></button>
+        <div class="ux-pz-pills"><span class="ux-pz-pill" style="--c:${color}">${label}</span>${m ? `<span class="ux-pz-pill" style="--c:${m.s === 'dq' ? '#DC2626' : '#16A34A'}">${m.s === 'dq' ? 'Disqualified' : 'Verified'}${m.byName ? ' · ' + esc(m.byName) : ''}</span>` : r.dq ? '<span class="ux-pz-pill" style="--c:#DC2626">Disqualified</span>' : ''}</div>
+        <div class="ux-pz-more" hidden></div></div>`;
+    }
+    function details(r) {
+      const S = r.sum;
+      const list = (obj, names) => Object.entries(obj).map(([k, n]) => `<li>${esc(names[k] || k)} <b>× ${n}</b></li>`).join('');
+      const line = (x) => {
+        const st = x.ok === 'no' ? ['✕', '#DC2626', WHY[x.why] || x.why] : x.ok === 'rv' ? ['!', '#D97706', String(x.why || '').split(',').map((k) => NOTE[k] || k).join(', ')] : x.ok === 'ok' ? ['✓', '#16A34A', ''] : ['·', '#8A8178', 'before the prize week'];
+        const bits = [st[2], x.f ? FLAG[x.f] : '', x.cv && x.cv !== 'na' && x.cv !== 'none' ? 'content: ' + x.cv : '', x.ls >= 0 ? 'lip match ' + Math.round(x.ls * 100) : ''].filter(Boolean).join(' · ');
+        return `<div class="ux-pz-round"><i style="--c:${st[1]}">${st[0]}</i><span><b>${esc(GAME[x.g] || x.g)}</b> · ${x.lx}${x.lx !== x.x ? ' of ' + x.x : ''} XP · ${esc(pzTime(x.at))}${bits ? `<small>${esc(bits)}</small>` : ''}</span></div>`;
+      };
+      return `<p class="ux-pz-mail">${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a> · ` : ''}Level ${r.level} · ${S.days} day${S.days === 1 ? '' : 's'} played · ${S.speakMin} min speaking</p>
+        <div class="ux-pz-stats"><div><b>${S.fc >= 0 ? Math.round(S.fc * 100) + '%' : '—'}</b><small>face in view</small></div><div><b>${S.ls >= 0 ? Math.round(S.ls * 100) : '—'}</b><small>lip match (of 100)</small></div><div><b>${S.counted}/${S.rounds}</b><small>rounds counted</small></div></div>
+        ${Object.keys(S.notCounted).length ? `<h5>Not counted</h5><ul>${list(S.notCounted, WHY)}</ul>` : ''}
+        ${Object.keys(S.notes).length ? `<h5>Worth a look</h5><ul>${list(S.notes, NOTE)}</ul>` : ''}
+        ${Object.keys(S.flags).length ? `<h5>Timing</h5><ul>${list(S.flags, FLAG)}</ul>` : ''}
+        ${r.recent.length ? `<h5>Recent rounds</h5><div class="ux-pz-rounds">${r.recent.slice(0, 15).map(line).join('')}</div>` : ''}
+        <div class="ux-pz-acts"><button class="ux-btn" type="button" data-mark="ok">Verified ✓</button><button class="ux-btn ux-btn-ghost ux-pz-dq" type="button" data-mark="dq">Disqualify</button></div>
+        ${r.mark || r.dq ? '<button class="ux-link" type="button" data-mark="">Clear the mark</button>' : ''}`;
+    }
+
+    function render() {
+      const d = data, pz = d.prize || {};
+      const since = pz.on && pz.since ? new Date(pz.since).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : '';
+      root.innerHTML = `<div class="ux-pz-mode ${pz.on ? 'on' : ''}">
+          <b>${pz.on ? '🏆 Prize week is on' : 'Prize week is off'}</b>
+          <small>${pz.on ? `Since ${esc(since)}. League points only come from rounds that pass the fair-play checks, up to ${pz.dayCap} a day.` : 'Turn it on for weeks with prizes. Rounds then count for the league only with the camera on and the speech pack in.'}</small>
+          ${pz.on ? `<label class="ux-field"><span>League XP a day</span><select data-cap>${[300, 500, 800, 1200].map((v) => `<option value="${v}" ${v === pz.dayCap ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}
+          <button class="ux-btn ${pz.on ? 'ux-btn-ghost' : ''}" type="button" data-mode>${pz.on ? 'Turn off prize week' : 'Turn on prize week'}</button></div>
+        <details class="ux-pz-how"><summary>What gets checked</summary><ul>
+          <li><b>Lips move with the voice.</b> The front camera checks on the phone, so a recording or an AI voice from another device doesn't count.</li>
+          <li><b>Real sentences.</b> The offline speech pack checks that the words make sense, on the topic or the script.</li>
+          <li><b>Possible timing.</b> Rounds can't overlap, there are at most 40 an hour, and XP has to fit the round's length.</li>
+          <li><b>Hints for you.</b> Chatbot-style phrases, or looking away while speaking (reading from another screen?).</li></ul>
+          <p>This stops most cheating, but the app's code is public, so a determined programmer could fake what the app reports. Before giving prizes, watch the top speakers play one round live.</p></details>
+        <div class="ux-chips"><button class="ux-chip ${which === 'this' ? 'on' : ''}" type="button" data-w="this">This week</button><button class="ux-chip ${which === 'last' ? 'on' : ''}" type="button" data-w="last">Last week</button></div>
+        <h4 class="ux-sub">Top speakers · ${d.players} in the leagues</h4>
+        ${d.rows.length ? d.rows.map(row).join('') : '<p class="ux-note">No league rounds yet.</p>'}`;
+    }
+
+    root.addEventListener('click', async (e) => {
+      const w = e.target.closest('[data-w]');
+      if (w && w.dataset.w !== which) { which = w.dataset.w; haptic('tick'); load(); return; }
+      const mode = e.target.closest('[data-mode]');
+      if (mode) {
+        mode.disabled = true;
+        try {
+          const on = !(data.prize && data.prize.on);
+          await callable('arenaPrizeMark', { action: 'mode', on });
+          haptic('success'); toast(on ? 'Prize week is on 🏆' : 'Prize week is off'); load();
+        } catch (err) { mode.disabled = false; toast('Couldn\'t change it. Check your connection.'); }
+        return;
+      }
+      const open = e.target.closest('[data-open]');
+      if (open) {
+        const box = open.parentElement, more = $('.ux-pz-more', box);
+        if (more.hidden) { more.innerHTML = details(data.rows[Number(box.dataset.i)]); more.hidden = false; } else more.hidden = true;
+        haptic('tick');
+        return;
+      }
+      const mk = e.target.closest('[data-mark]');
+      if (mk) {
+        const box = mk.closest('.ux-pz-row'), r = data.rows[Number(box.dataset.i)];
+        const status = mk.dataset.mark;
+        if (status === 'dq' && !mk.dataset.sure) { mk.dataset.sure = '1'; mk.textContent = 'Tap again to disqualify'; return; }
+        mk.disabled = true;
+        try {
+          await callable('arenaPrizeMark', { action: 'mark', week: which, pid: r.pid, group: r.group, status });
+          haptic('success'); toast(status === 'dq' ? `${r.name} is out of this week's prize league` : status === 'ok' ? `${r.name} verified ✓` : 'Mark cleared');
+          load();
+        } catch (err) { mk.disabled = false; toast(err.message && err.status === 'NOT_FOUND' ? err.message : 'Couldn\'t save. Check your connection.'); }
+      }
+    });
+    root.addEventListener('change', async (e) => {
+      const cap = e.target.closest('[data-cap]');
+      if (!cap) return;
+      try { await callable('arenaPrizeMark', { action: 'mode', on: true, dayCap: Number(cap.value) }); toast(`Up to ${cap.value} league XP a day`); load(); } catch (_) { toast('Couldn\'t change it. Check your connection.'); }
+    });
+    load();
+  }
+
   /* ───────────────────────── More menu + routing ───────────────────────── */
 
   if (KIND === 'admin') {
-    addMore({ group: 'App tools', label: 'Speech timer', icon: I.timer, onClick: speechTimer });
-    addMore({ group: 'App tools', label: 'Meet times', icon: I.clock, onClick: meetTimes });
-    addMore({ group: 'App tools', label: 'Check-in QR', icon: I.qr, onClick: () => { UX.D.goSection && UX.D.goSection('attendance'); setTimeout(adminQr, 300); } });
+    addMore({ key: 'timer', group: 'Meetings', label: 'Speech timer', icon: I.timer, onClick: speechTimer });
+    addMore({ key: 'meettimes', group: 'Meetings', label: 'Meet times', icon: I.clock, onClick: meetTimes });
+    addMore({ key: 'checkin', group: 'Members & points', label: 'Check-in QR', icon: I.qr, onClick: () => { UX.D.goSection && UX.D.goSection('attendance'); setTimeout(adminQr, 300); } });
+    addMore({ key: 'prize', group: 'Members & points', label: 'Arena prize check', icon: I.crown, onClick: prizeCheck });
   }
   if (KIND === 'member') {
-    addMore({ group: 'App', label: 'Kudos', icon: I.heart, onClick: kudosInbox, badge: () => unseenKudos().length || '' });
-    addMore({ group: 'App', label: 'Month in review', icon: I.story, onClick: () => monthReview() });
-    addMore({ group: 'App', label: 'Scan attendance QR', icon: I.qr, onClick: memberScan });
+    addMore({ key: 'kudos', group: 'Club life', label: 'Kudos', icon: I.heart, onClick: kudosInbox, badge: () => unseenKudos().length || '' });
+    addMore({ key: 'month', group: 'Practice & progress', label: 'Month in review', icon: I.story, onClick: () => monthReview() });
+    addMore({ key: 'scan', group: 'Club life', label: 'Scan check-in QR', icon: I.qr, onClick: memberScan });
   }
 
   function route(target) {
     if (target === 'kudos' && KIND === 'member') { kudosInbox(); return true; }
     if (target === 'review' && KIND === 'member') { monthReview(); return true; }
     if (target === 'timer' && KIND === 'admin') { speechTimer(); return true; }
+    if (target === 'prize' && KIND === 'admin') { prizeCheck(); return true; }
     if (target === 'scan' && KIND === 'member') { memberScan(); return true; }
     return false;
   }
 
-  window.UXTools = { route, speechTimer, meetTimes, adminQr, memberScan, faceGrid, profile, sendKudos, kudosInbox, monthReview, roleCard, rankCard, badgeCard, createPoll, feedbackTrends };
+  window.UXTools = { route, prizeCheck, speechTimer, meetTimes, adminQr, memberScan, faceGrid, profile, sendKudos, kudosInbox, monthReview, roleCard, rankCard, badgeCard, createPoll, feedbackTrends };
 
   (async function init() {
     const u = await UX.user();

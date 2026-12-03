@@ -62,8 +62,9 @@
       const top = document.createElement('div');
       top.className = 'ga-topic';
       top.innerHTML = `<small>${heckler ? 'TOPIC · WATCH OUT FOR THE HECKLER' : 'TALK TO THE ROOM ABOUT · TAP TO CHANGE'}</small><span>${A.esc(topic)}</span>`;
-      if (!heckler) top.addEventListener('click', () => { topic = A.pick(A.TOPICS, r); top.querySelector('span').textContent = topic; api.haptic('tick'); });
+      if (!heckler) top.addEventListener('click', () => { topic = A.pick(A.TOPICS, r); top.querySelector('span').textContent = topic; api.haptic('tick'); if (api.setTopic) api.setTopic(topic); });
       api.root.appendChild(top);
+      if (api.setTopic) api.setTopic(topic);
 
       if (heckler) {
         const at = [dur * 0.22, dur * 0.5, dur * 0.76];
@@ -159,8 +160,34 @@
       });
 
       /* ---------- behaviour ---------- */
+      // Content, live: the room follows what you say, not just how (offline speech-to-text).
+      // Nonsense gets puzzled looks; mentions of the topic make people lean in.
+      const asr = api.asr || null;
+      let lastHeard = 0, nextSense = 6000;
+      function senseCheck() {
+        if (!asr || !asr.on || !A.Judge || S.t < nextSense) return;
+        nextSense = S.t + 4000;
+        const heard = asr.heard();
+        if (heard.length - lastHeard < 6) return;
+        const recent = heard.slice(-22).map((x) => A.Judge.norm(x.w)).filter((w) => w && w !== '[unk]');
+        lastHeard = heard.length;
+        if (recent.length < 8) return;
+        const fn = recent.filter((w) => A.Judge.isFunc(w)).length / recent.length;
+        const lex = A.Judge.topicLexicon(topic);
+        const onTopic = recent.some((w) => lex.keys.has(A.Judge.stem(w)) || lex.related.has(A.Judge.stem(w)));
+        if (fn < 0.12) {
+          // Words, but no sentences: the room is lost.
+          S.att = Math.max(0, S.att - 8);
+          S.confused = 3;
+          if (!S.nonsenseNoted && S.moments.length < 6) { S.nonsenseNoted = true; S.moments.push({ t: S.t, cls: 'mistake', title: 'The room got lost', text: 'Those were separate words, not sentences, so the audience couldn\'t follow.', kind: 'random' }); }
+        } else if (onTopic && S.t > api.warmMs) {
+          S.att = Math.min(100, S.att + 2);
+        }
+      }
+
       function update(dt) {
         if (S.over) return;
+        senseCheck();
         api.hud.timer(1 - S.t / dur);
         api.hud.score(Math.round(S.att) + '%', 'ROOM');
         const time = S.t / 1000;

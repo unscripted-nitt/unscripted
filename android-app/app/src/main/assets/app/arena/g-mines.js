@@ -16,6 +16,7 @@
       const need = secs * 0.62 * 1000; // speaking ms to reach the flag
       const limit = secs * 1.5 * 1000; // then wrap up, whatever happens
       const topic = o.topic || A.pick(A.TOPICS, api.rng);
+      if (api.setTopic) api.setTopic(topic);
       const S = { t: 0, speak: 0, prog: 0, mult: 1, clean: 0, score: 0, fillers: 0, booms: [], over: false, sit: 0, step: 0, lv: 0, knock: 0, best: 1, moments: [] };
       const parts = new A.Particles(160);
       let W = 360, H = 640, field = null, mines = [];

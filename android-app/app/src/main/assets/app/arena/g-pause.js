@@ -24,6 +24,11 @@
   const hexA = (c, a) => { const n = parseInt(c.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
 
   A.games.pause = {
+    // The words speech-to-text should expect (reading rounds follow the script).
+    asrWords(o) {
+      if (o.boss === 'clock' || !A.Judge) return null;
+      return [...new Set(A.PAUSE_SCRIPTS.flatMap((t) => A.Judge.tokens(t.replace(/\|/g, ' '))))].concat(['[unk]']);
+    },
     how(o) {
       if (o.boss === 'clock') return ['Talk about the topic for <b>exactly 60 seconds</b>.', 'The clock is visible for the first 30 seconds…', '…then it hides. Trust your sense of time.', 'Stop talking when you think you hit 60. Finish within 3 seconds to win!'];
       return ['Read the script out loud, one phrase at a time.', 'At each <b>❙</b> gate, pause briefly. At <b>❙❙</b>, hold a <b>dramatic pause</b>.', 'The gate fills while you hold. Start again when it glows for a PERFECT!'];
@@ -44,6 +49,7 @@
       api.root.appendChild(panel);
       const style = document.createElement('style');
       style.textContent = `.gp-script{padding:20px 16px 18px;border-radius:24px;background:rgba(14,10,26,.62);border:1px solid rgba(255,255,255,.1);font-weight:800;font-size:23px;line-height:1.7;text-align:center;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+        .gp-w{font-style:normal;transition:color .15s}.gp-p.cur .gp-w.said{color:#FDE68A}.gp-p .gp-w.said{text-decoration:underline 2px rgba(253,230,138,.5);text-underline-offset:5px}
         .gp-p{color:rgba(255,255,255,.34);transition:color .2s,text-shadow .2s}.gp-p.cur{color:#fff;text-shadow:0 0 18px rgba(167,139,250,.9)}.gp-p.done{color:rgba(255,255,255,.6)}
         .gp-m{--k:0;position:relative;display:inline-grid;place-items:center;width:34px;height:34px;margin:0 6px;border-radius:50%;font-size:13px;font-weight:900;color:#E9D5FF;vertical-align:-8px;
           background:radial-gradient(circle,#1C1233 55%,transparent 57%),conic-gradient(#fff calc(var(--k)*100%),rgba(167,139,250,.25) 0);transition:transform .15s}
@@ -57,18 +63,65 @@
         .gp-combo{text-align:center;margin-top:4px;font-weight:900;font-size:15px;color:#C4B5FD;letter-spacing:.08em;min-height:22px}`;
       api.root.appendChild(style);
 
+      // Content: follow the reader word by word (offline speech-to-text, if the speech pack is in).
+      const asr = api.asr && api.asr.on !== undefined ? api.asr : null;
+      S.checked = 0; S.onScript = 0; S.al = { pos: 0, matched: 0, extra: 0 };
+      function follow() {
+        if (!asr || !S.follow) return;
+        const heard = asr.heard();
+        S.al = S.follow.align(heard.slice(S.wordBase).map((x) => x.w));
+        S.heardTokens = heard.length - S.wordBase;
+        // light up the words heard so far
+        const ws = panel.querySelectorAll('.gp-w');
+        for (let i = 0; i < ws.length; i++) ws[i].classList.toggle('said', i < S.al.pos);
+      }
+      const offAsr = asr ? asr.onUpdate(follow) : () => {};
       function loadScript() {
-        S.phrases = parse(scripts[S.script % scripts.length]);
+        const text = scripts[S.script % scripts.length];
+        S.phrases = parse(text);
         S.i = 0; S.state = 'await';
+        if (A.Judge) {
+          S.follow = A.Judge.follower(text);
+          let n = 0;
+          S.phrases.forEach((p) => { p.from = n; n += A.Judge.tokens(p.text).length; p.to = n; });
+        }
+        S.wordBase = asr ? asr.heard().length : 0;
+        S.al = { pos: 0, matched: 0, extra: 0 };
         renderScript();
       }
       function renderScript() {
+        let wi = 0;
         $('.gp-script', panel).innerHTML = S.phrases.map((p, k) => {
           const cls = k < S.i ? 'done' : k === S.i ? 'cur' : '';
           const mark = p.pause === 'end' ? '' : `<span class="gp-m ${p.pause === 'long' ? 'long' : ''} ${p.res || ''} ${k === S.i ? 'next' : ''}" data-k="${k}">${p.pause === 'long' ? '❙❙' : '❙'}</span>`;
-          return `<span class="gp-p ${cls}">${A.esc(p.text)}</span>${mark}`;
+          const words = p.text.split(/\s+/).map((w) => `<i class="gp-w${wi++ < S.al.pos ? ' said' : ''}">${A.esc(w)}</i>`).join(' ');
+          return `<span class="gp-p ${cls}">${words}</span>${mark}`;
         }).join(' ');
         $('.gp-combo', panel).textContent = S.combo >= 2 ? `COMBO ×${S.combo}` : '';
+      }
+      /**
+       * A gate counts only if the phrase before it was read. Speech-to-text runs a
+       * moment behind, so the check happens shortly after the pause is judged.
+       */
+      function checkWords(k, res, gained, at) {
+        if (!asr || !asr.on || !S.follow || at < api.warmMs) return;
+        const p = S.phrases[k];
+        if (!p || p.to == null) return;
+        const script = S.script;
+        setTimeout(() => {
+          if (S.over || script !== S.script || (S.heardTokens || 0) < 2) return; // nothing heard yet: can't judge
+          S.checked++;
+          const need = p.to - Math.max(1, Math.round((p.to - p.from) * 0.45));
+          if (S.al.pos >= need) { S.onScript++; return; }
+          // Wrong words: no credit for this gate.
+          if (res !== 'miss') { S.score = Math.max(0, S.score - gained); if (res === 'perfect') S.perfect--; else S.good--; S.miss++; S.combo = 0; }
+          p.res = 'miss';
+          S.offScript = (S.offScript || 0) + 1;
+          api.hud.float('READ THE LINE!', '#FCA5A5', 20); api.sfx.miss();
+          api.hud.score(S.score, 'SCORE');
+          if (S.offScript === 2) S.moments.push({ t: at, cls: 'mistake', title: 'Words off the script', text: 'What you said didn\'t match the line. Read the words on screen, then pause.', kind: 'offscript' });
+          renderScript();
+        }, 900);
       }
       const gateEl = () => panel.querySelector(`.gp-m[data-k="${S.i}"]`);
       function gatePos() {
@@ -81,6 +134,8 @@
 
       function judge(kind, elapsed) {
         const p = S.phrases[S.i];
+        const k = S.i;
+        const scoreBefore = S.score;
         S.judged++;
         let res;
         if (kind === 'rushed') res = 'miss';
@@ -114,6 +169,7 @@
         }
         S.best = Math.max(S.best, S.combo);
         api.hud.score(S.score, 'SCORE');
+        if (kind === 'pause') checkWords(k, res, S.score - scoreBefore, S.t * 1000);
         S.i++;
         if (S.i >= S.phrases.length) { S.script++; loadScript(); } else renderScript();
       }
@@ -221,6 +277,7 @@
         const tg = o.target || {};
         const goalMet = (tg.perfect ? S.perfect >= tg.perfect : true) && (tg.good ? hits >= tg.good : true);
         api.end({
+          content: A.Judge ? A.Judge.reading(S.checked, S.onScript) : null,
           score: S.score, stars, goalMet, perfectPauses: S.perfect,
           metrics: [{ label: 'perfect pauses', value: S.perfect }, { label: 'pause accuracy', value: acc + '%' }, { label: 'best combo', value: '×' + S.best }],
           skills: { pauses: acc / 100, pace: A.clamp(hits / Math.max(3, total), 0, 1) },
@@ -230,7 +287,7 @@
       const stage = api.stage({ update, draw });
       return {
         start() { loadScript(); stage.start(); api.hud.score(0, 'SCORE'); },
-        stop() { offEvent(); offFrame(); stage.stop(); panel.remove(); style.remove(); },
+        stop() { offEvent(); offFrame(); offAsr(); stage.stop(); panel.remove(); style.remove(); },
       };
     },
   };
@@ -238,6 +295,7 @@
   /* ───────────── The Clock (boss) ───────────── */
   function clockGame(api) {
     const topic = A.pick(A.TOPICS, api.rng);
+    if (api.setTopic) api.setTopic(topic);
     const S = { t: 0, over: false, lastEnd: 0, spoke: 0, lv: 0, hid: false };
     const top = document.createElement('div');
     top.className = 'ga-topic';

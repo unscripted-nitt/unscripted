@@ -236,7 +236,7 @@
             if (!Voice.workletUrl) Voice.workletUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
             await this.ac.audioWorklet.addModule(Voice.workletUrl);
             this.node = new AudioWorkletNode(this.ac, 'unscripted-voice', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-            this.node.port.onmessage = (e) => onFrames(e.data);
+            this.node.port.onmessage = (e) => { if (e.data && e.data.pcm) { if (this.pcmFn) this.pcmFn(e.data.pcm); } else onFrames(e.data); };
             worklet = true;
           } catch (e) {
             console.warn('worklet failed, using fallback', e);
@@ -247,6 +247,7 @@
           // Fallback for phones whose WebView can't run audio worklets.
           const DSP = new Function(code + '\n;return VoiceDSP;')();
           const dsp = new DSP(this.ac.sampleRate);
+          this.fallbackDsp = dsp;
           this.node = this.ac.createScriptProcessor(2048, 1, 1);
           this.node.onaudioprocess = (ev) => {
             const out = [];
@@ -275,6 +276,13 @@
     },
 
     startRound() { if (this.analyzer) this.analyzer.resetRound(); },
+    /** The ~16 kHz audio stream for speech-to-text (fn gets Int16Array chunks), or off. */
+    pcmTap(fn) {
+      this.pcmFn = fn || null;
+      this.pcmRate = this.ac ? this.ac.sampleRate / Math.max(1, Math.round(this.ac.sampleRate / 16000)) : 16000;
+      if (this.fallbackDsp) this.fallbackDsp.pcm(!!fn, (b) => { if (this.pcmFn) this.pcmFn(b); });
+      else if (this.node && this.node.port) this.node.port.postMessage(fn ? 'pcm:on' : 'pcm:off');
+    },
     summary() { return this.analyzer ? this.analyzer.summary() : null; },
     onFrame(fn) { this.frameFns.add(fn); return () => this.frameFns.delete(fn); },
     onEvent(fn) { this.eventFns.add(fn); return () => this.eventFns.delete(fn); },
@@ -284,11 +292,89 @@
       try { if (this.node) { this.node.port.postMessage('stop'); this.node.disconnect(); } } catch (_) { /* ignore */ }
       try { if (this.stream) this.stream.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
       try { if (this.ac) this.ac.close(); } catch (_) { /* ignore */ }
-      this.node = null; this.stream = null; this.ac = null; this.on = false;
+      this.node = null; this.stream = null; this.ac = null; this.on = false; this.pcmFn = null; this.fallbackDsp = null;
       this.frameFns.clear(); this.eventFns.clear();
     },
   });
   document.addEventListener('visibilitychange', () => { if (document.hidden && A.onHidden) A.onHidden(); });
+
+  /* ───────────────────────── speech-to-text (content checks, on the phone) ───────────────────────── */
+
+  const b64 = (i16) => {
+    const u8 = new Uint8Array(i16.buffer, i16.byteOffset, i16.byteLength);
+    let s = '';
+    for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+    return btoa(s);
+  };
+  A.Asr = {
+    state: 'unknown', // ready | missing | downloading | unsupported | none
+    on: false,
+    sid: 0,
+    words: [], // final words this round: { w, s, e }
+    pwords: [], // the current (partial) guess
+    fns: new Set(),
+    async status() {
+      if (!A.inApp) { this.state = 'none'; return this.state; }
+      const r = await A.call('asrStatus', {}, 2500);
+      this.state = r ? r.state : 'none';
+      this.pack = r || null;
+      return this.state;
+    },
+    /** Downloads the speech pack (once); onProgress({ state, got, total, error }). */
+    download(onProgress) {
+      if (!A.inApp) return () => {};
+      const off = A.on('asrPack', (m) => {
+        this.state = m.state === 'unpacking' ? 'downloading' : m.state;
+        if (onProgress) onProgress(m);
+        if (m.state === 'ready' || m.state === 'error' || m.state === 'unsupported') off();
+      });
+      this.state = 'downloading';
+      A.call('asrDownload', {}, 3000);
+      return off;
+    },
+    remove() { if (A.inApp) { A.call('asrDelete', {}, 3000); this.state = 'missing'; } },
+    /** Starts listening to the round's audio. grammar: expected words (reading games) or null. */
+    async start(grammar) {
+      this.words = []; this.pwords = []; this.on = false; this.failed = false;
+      if (!A.inApp || this.state !== 'ready' || !Voice.on) return false;
+      if (this.off) this.off();
+      this.off = A.on('asr', (m) => this.onMsg(m));
+      Voice.pcmTap(null);
+      const r = await A.call('asrStart', { rate: Math.round(Voice.ac ? Voice.ac.sampleRate / Math.max(1, Math.round(Voice.ac.sampleRate / 16000)) : 16000), grammar: grammar ? JSON.stringify(grammar) : '' }, 4000);
+      if (!r || !r.ok) { this.off(); this.off = null; return false; }
+      this.sid = 0; // learnt from the first message
+      Voice.pcmTap((chunk) => A.send('asrFeed', { b64: b64(chunk) }));
+      this.on = true;
+      this.t0 = performance.now();
+      return true;
+    },
+    onMsg(m) {
+      if (!this.on && !this.stopping) return;
+      if (!this.sid) this.sid = m.sid;
+      if (m.sid !== this.sid) return; // from an earlier round
+      if (m.error) this.failed = true;
+      if (m.pw) this.pwords = m.pw.map(([w, s, e]) => ({ w, s, e }));
+      if (m.final && m.words) { m.words.forEach(([w, s, e]) => this.words.push({ w, s, e })); this.pwords = []; }
+      this.fns.forEach((fn) => { try { fn(this); } catch (err) { console.warn(err); } });
+      if (m.done && this.doneFn) { const f = this.doneFn; this.doneFn = null; f(); }
+    },
+    /** Every word heard so far (final + the current guess). */
+    heard() { return this.words.concat(this.pwords); },
+    onUpdate(fn) { this.fns.add(fn); return () => this.fns.delete(fn); },
+    /** Stops and waits (briefly) for the last words. Resolves { words, failed }. */
+    stop() {
+      if (!this.on) return Promise.resolve({ words: this.words, failed: this.failed, off: true });
+      this.on = false; this.stopping = true;
+      Voice.pcmTap(null);
+      A.send('asrStop');
+      return new Promise((resolve) => {
+        const done = () => { this.stopping = false; if (this.off) { this.off(); this.off = null; } this.fns.clear(); resolve({ words: this.words, failed: this.failed }); };
+        this.doneFn = done;
+        setTimeout(() => { if (this.doneFn === done) { this.doneFn = null; done(); } }, 2500);
+      });
+    },
+    cancel() { if (this.on || this.stopping) { this.on = false; this.stopping = false; Voice.pcmTap(null); A.send('asrStop'); if (this.off) { this.off(); this.off = null; } this.fns.clear(); this.doneFn = null; } },
+  };
 
   /* ───────────────────────── camera (face direction, on the phone) ───────────────────────── */
 
@@ -299,11 +385,15 @@
     seen: false, // a face has been seen at least once this round
     waiting: false, // Google Play services is still fetching the face model
     failed: false, // the face model couldn't run on this phone
-    async start() {
-      if (this.on) return true;
+    /** opts.mouth: also measure how open the mouth is (prize weeks: lips must move with the voice). */
+    async start(opts = {}) {
+      const mouth = !!opts.mouth;
+      if (this.on && (this.mouth || !mouth)) return true;
+      if (this.on) this.stop(); // switch on the mouth check
       if (!A.inApp) return false;
       this.seen = false; this.failed = false; this.last = null;
       this.waiting = false;
+      this.mouth = mouth;
       this.off = A.on('face', (m) => {
         if (m.error) { this.failed = true; this.last = null; return; }
         if (m.status) { this.waiting = m.status === 'downloading'; return; }
@@ -311,7 +401,7 @@
         if (m.present) this.seen = true;
         this.last = m;
       });
-      const r = await A.call('arenaFace', { on: true }, 15000);
+      const r = await A.call('arenaFace', { on: true, mouth }, 15000);
       if (!r || !r.ok) { if (this.off) this.off(); this.off = null; return false; }
       this.on = true;
       return true;
@@ -322,7 +412,109 @@
       if (this.off) { this.off(); this.off = null; }
       if (!this.on) return;
       A.send('arenaFace', { on: false });
-      this.on = false; this.last = null;
+      this.on = false; this.last = null; this.mouth = false;
+    },
+  };
+
+  /* ───────────────────────── fair play: is it really you speaking? ───────────────────────── */
+  /*
+   * In prize weeks the camera watches the lips while the mic listens. A real
+   * speaker's mouth moves when there's voice and rests in the pauses; a recording
+   * or an AI voice played from another phone or laptop doesn't move the player's
+   * lips. Everything is worked out here, on the phone: only a few numbers per
+   * round (how much of the time the face was seen, how well lips and voice
+   * matched) are sent with the round.
+   */
+  const LIVE_WIN = 500; // ms per window
+  const median = (a) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  function pearson(xs, ys) {
+    const n = xs.length;
+    if (n < 6) return null;
+    let mx = 0, my = 0;
+    for (let i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+    mx /= n; my /= n;
+    let sxy = 0, sxx = 0, syy = 0;
+    for (let i = 0; i < n; i++) { const dx = xs[i] - mx, dy = ys[i] - my; sxy += dx * dy; sxx += dx * dx; syy += dy * dy; }
+    return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : 0;
+  }
+  A.Live = {
+    on: false,
+    /** Starts collecting for this round (voice frames + face reports). */
+    start() {
+      this.stop();
+      this.on = true;
+      this.t0 = performance.now();
+      this.vb = []; // per 100 ms: [frames, speaking frames]
+      this.fs = []; // face reports: [t, present, mouth, yaw, pitch]
+      this.offV = Voice.onFrame((L) => {
+        const k = Math.floor((performance.now() - this.t0) / 100);
+        const b = this.vb[k] || (this.vb[k] = [0, 0]);
+        b[0]++; if (L.speaking) b[1]++;
+      });
+      this.offF = A.on('face', (m) => {
+        if (m.present == null || !this.on) return;
+        // The camera runs a little behind the microphone.
+        const t = performance.now() - this.t0 - 120;
+        this.fs.push([t, m.present ? 1 : 0, typeof m.mouth === 'number' ? m.mouth : -1, m.yaw || 0, m.pitch || 0]);
+      });
+    },
+    stop() {
+      if (this.offV) { this.offV(); this.offV = null; }
+      if (this.offF) { this.offF(); this.offF = null; }
+      this.on = false;
+    },
+    /**
+     * The round's numbers: cam (camera ran), fc (share of speaking time the face
+     * was seen), lv (lips and voice: ok | weak | fail | none | short | na),
+     * ls (0–1 lip-sync score), lk (share of speaking time looking well away).
+     */
+    summary(camOn) {
+      const vb = this.vb || [], fs = this.fs || [];
+      this.stop();
+      if (!camOn) return { cam: 0, fc: -1, lv: 'na', ls: -1, lk: -1 };
+      const nW = Math.floor(vb.length * 100 / LIVE_WIN);
+      const per = LIVE_WIN / 100;
+      const W = [];
+      for (let k = 0; k < nW; k++) {
+        let fr = 0, sp = 0;
+        for (let j = k * per; j < (k + 1) * per; j++) if (vb[j]) { fr += vb[j][0]; sp += vb[j][1]; }
+        W.push({ sp: fr ? sp / fr : 0, fr, n: 0, p: 0, m: [], away: 0 });
+      }
+      fs.forEach(([t, p, m, yaw, pitch]) => {
+        const k = Math.floor(t / LIVE_WIN);
+        if (k < 0 || k >= W.length) return;
+        const w = W[k];
+        w.n++;
+        if (p) { w.p++; if (m >= 0) w.m.push(m); if (Math.abs(yaw) > 25 || Math.abs(pitch) > 22) w.away++; }
+      });
+      const speaking = W.filter((w) => w.fr >= 10 && w.sp >= 0.6);
+      const silent = W.filter((w) => w.fr >= 10 && w.sp <= 0.1);
+      const out = { cam: 1, fc: 0, lv: 'short', ls: -1, lk: -1 };
+      if (!speaking.length) return out;
+      const seen = speaking.filter((w) => w.n && w.p / w.n >= 0.5);
+      out.fc = Math.round(seen.length / speaking.length * 100) / 100;
+      const faceN = speaking.reduce((a, w) => a + w.p, 0);
+      out.lk = faceN ? Math.round(speaking.reduce((a, w) => a + w.away, 0) / faceN * 100) / 100 : -1;
+      if (speaking.length < 6) return out; // under 3 s of speech
+      const act = (w) => { let d = 0; for (let i = 1; i < w.m.length; i++) d += Math.abs(w.m[i] - w.m[i - 1]); return d / (w.m.length - 1); };
+      const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+      const withMouth = W.filter((w) => w.fr >= 10 && w.m.length >= 2);
+      if (!fs.some((f) => f[2] >= 0)) { out.lv = seen.length ? 'none' : 'short'; return out; } // this phone's app can't measure the lips
+      const sM = speaking.filter((w) => w.m.length >= 2), qM = silent.filter((w) => w.m.length >= 2);
+      if (sM.length < 4) { out.lv = 'short'; return out; }
+      const actS = median(sM.map(act)), openS = median(sM.map((w) => mean(w.m)));
+      const actQ = qM.length >= 3 ? median(qM.map(act)) : null;
+      // How well lip movement follows the voice (needs enough windows to mean anything).
+      const r = withMouth.length < 12 ? 0 : Math.max(pearson(withMouth.map((w) => w.sp), withMouth.map(act)) || 0, pearson(withMouth.map((w) => w.sp), withMouth.map((w) => mean(w.m))) || 0);
+      out.act = Math.round(actS * 1000) / 1000;
+      out.r = Math.round(r * 100) / 100;
+      // Voice while the lips stay closed and still (camera jitter level): someone, or
+      // something, else is talking. A chance correlation in that jitter means nothing.
+      const still = actS < 0.007 && openS < 0.02 && (actQ == null || actS < actQ * 1.3);
+      const strong = actS >= 0.015 && (actQ == null || actS >= actQ * 1.5);
+      out.lv = still && r < 0.4 ? 'fail' : (strong || (r >= 0.25 && actS >= 0.01)) ? 'ok' : 'weak';
+      out.ls = Math.round(Math.min(1, Math.max(0, 0.5 * Math.min(1, actS / 0.03) + 0.5 * Math.max(0, r))) * 100) / 100;
+      return out;
     },
   };
 
@@ -479,6 +671,140 @@
       }
       if (t < 2400) requestAnimationFrame(frame); else c.remove();
     })(start);
+  };
+
+  // Falling red hearts that crack in two, over a dim vignette (rank drops).
+  function heartbreakFx(lite) {
+    const c = document.createElement('canvas');
+    c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483000;pointer-events:none';
+    document.body.appendChild(c);
+    const g = c.getContext('2d');
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const W = (c.width = innerWidth * dpr), H = (c.height = innerHeight * dpr);
+    const N = lite ? 14 : 24;
+    const hearts = Array.from({ length: N }, (_, i) => {
+      const s = (24 + Math.random() * 22) * dpr;
+      return {
+        x: (0.06 + Math.random() * 0.88) * W, y: -s * 2 - Math.random() * H * 0.15,
+        s, vy: (55 + Math.random() * 55) * dpr, delay: i * (2600 / N) + Math.random() * 200,
+        sway: Math.random() * 6.28, rot: (Math.random() - 0.5) * 0.4,
+        breakY: (0.1 + Math.random() * 0.24) * H, broken: 0, shards: [],
+      };
+    });
+    const heart = (s) => {
+      g.beginPath();
+      g.moveTo(0, s * 0.38);
+      g.bezierCurveTo(-s * 1.05, -s * 0.25, -s * 0.55, -s * 1.0, 0, -s * 0.42);
+      g.bezierCurveTo(s * 0.55, -s * 1.0, s * 1.05, -s * 0.25, 0, s * 0.38);
+      g.closePath();
+    };
+    // Zig-zag crack down the middle; side = -1 keeps the left half, 1 the right.
+    const half = (s, side) => {
+      g.beginPath();
+      const pts = [[0, -s * 0.5], [s * 0.12, -s * 0.22], [-s * 0.1, -s * 0.02], [s * 0.1, s * 0.18], [0, s * 0.45]];
+      g.moveTo(side * s * 1.4, -s * 1.2);
+      pts.forEach(([x, y]) => g.lineTo(x, y));
+      g.lineTo(side * s * 1.4, s * 1.2);
+      g.closePath();
+      g.clip();
+    };
+    const paint = (s) => {
+      const gr = g.createLinearGradient(-s, -s, s, s);
+      gr.addColorStop(0, '#FF5A5F'); gr.addColorStop(1, '#C1121F');
+      heart(s); g.fillStyle = gr; g.fill();
+      g.globalAlpha *= 0.35; g.fillStyle = '#fff';
+      g.beginPath(); g.ellipse(-s * 0.42, -s * 0.48, s * 0.16, s * 0.09, -0.6, 0, 6.29); g.fill();
+    };
+    const t0 = performance.now();
+    const END = 7200;
+    (function frame(now) {
+      const t = now - t0;
+      g.clearRect(0, 0, W, H);
+      // Dim, slightly red vignette.
+      const v = Math.min(1, t / 600) * Math.min(1, Math.max(0, (END - t) / 900));
+      const vg = g.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.2, W / 2, H * 0.45, Math.max(W, H) * 0.75);
+      vg.addColorStop(0, 'rgba(30,0,0,0)'); vg.addColorStop(1, `rgba(30,0,4,${0.55 * v})`);
+      g.fillStyle = vg; g.fillRect(0, 0, W, H);
+      for (const h of hearts) {
+        if (t < h.delay) continue;
+        const dt = 1 / 60;
+        h.y += h.vy * dt;
+        h.sway += dt * 2.2;
+        if (!h.broken && h.y > h.breakY) {
+          h.broken = 0.0001;
+          for (let k = 0; k < 4; k++) h.shards.push({ x: 0, y: 0, vx: (Math.random() - 0.5) * 160 * dpr, vy: -(40 + Math.random() * 90) * dpr, r: Math.random() * 6 });
+        }
+        const x = h.x + Math.sin(h.sway) * 10 * dpr;
+        const fade = Math.max(0, Math.min(1, (H - h.y) / (H * 0.18)));
+        g.save();
+        g.translate(x, h.y);
+        g.rotate(h.rot + Math.sin(h.sway) * 0.08);
+        g.globalAlpha = 0.95 * fade;
+        if (!h.broken) paint(h.s);
+        else {
+          h.broken = Math.min(1, h.broken + dt * 1.6);
+          const k = h.broken;
+          for (const side of [-1, 1]) {
+            g.save();
+            g.translate(side * k * h.s * 0.35, k * k * h.s * 0.3);
+            g.rotate(side * k * 0.45);
+            half(h.s, side);
+            paint(h.s);
+            g.restore();
+          }
+          g.fillStyle = '#FF8A8A';
+          for (const p of h.shards) {
+            p.vy += 300 * dpr * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.r += dt * 8;
+            g.save(); g.translate(p.x, p.y); g.rotate(p.r);
+            g.globalAlpha = 0.9 * fade * (1 - k * 0.6);
+            g.beginPath(); g.moveTo(0, -3 * dpr); g.lineTo(3 * dpr, 3 * dpr); g.lineTo(-3 * dpr, 2 * dpr); g.fill();
+            g.restore();
+          }
+        }
+        g.restore();
+      }
+      if (t < END) requestAnimationFrame(frame); else c.remove();
+    })(t0);
+  }
+
+  // "Wah wah wah waaah": a muted trombone, four falling notes, the last one wobbling.
+  function sadTrombone(ac, out, vol = 0.16) {
+    const notes = [[0, 0.44, 196.0], [0.48, 0.44, 185.0], [0.96, 0.44, 174.6], [1.44, 1.7, 164.8]];
+    notes.forEach(([at, dur, f], i) => {
+      const t = ac.currentTime + 0.06 + at;
+      const flt = ac.createBiquadFilter();
+      flt.type = 'lowpass'; flt.Q.value = 7;
+      flt.frequency.setValueAtTime(320, t);
+      flt.frequency.linearRampToValueAtTime(1250, t + 0.13);
+      flt.frequency.linearRampToValueAtTime(520, t + dur);
+      const gn = ac.createGain();
+      gn.gain.setValueAtTime(0.0001, t);
+      gn.gain.linearRampToValueAtTime(vol, t + 0.05);
+      gn.gain.setValueAtTime(vol, t + dur - 0.1);
+      gn.gain.linearRampToValueAtTime(0.0001, t + dur);
+      flt.connect(gn).connect(out);
+      [1, 1.006].forEach((d) => {
+        const o = ac.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(f * d, t);
+        if (i === 3) {
+          o.frequency.linearRampToValueAtTime(f * d * 0.93, t + dur);
+          const lfo = ac.createOscillator(); const lg = ac.createGain();
+          lfo.frequency.value = 5.2; lg.gain.value = f * 0.03;
+          lfo.connect(lg).connect(o.frequency);
+          lfo.start(t + 0.3); lfo.stop(t + dur);
+        }
+        o.connect(flt); o.start(t); o.stop(t + dur + 0.05);
+      });
+    });
+  }
+
+  /** A league drop: broken red hearts and a sad trombone. */
+  A.heartbreak = () => {
+    A.haptic('heavy');
+    heartbreakFx(A.prefs.lite);
+    const c = ctx();
+    if (c) sadTrombone(c, master, 0.2);
   };
 
   /** Counts a number up inside an element. */

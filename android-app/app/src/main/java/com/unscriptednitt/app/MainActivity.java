@@ -289,6 +289,12 @@ public class MainActivity extends AppCompatActivity {
     private Runnable afterCameraDenied;
     private ArenaFace arenaFace;
     private final ArenaSpeech arenaSpeech = new ArenaSpeech();
+    private ArenaAsr arenaAsr;
+
+    private ArenaAsr asr() {
+        if (arenaAsr == null) arenaAsr = new ArenaAsr(this);
+        return arenaAsr;
+    }
     private PendingDownload pendingDownload;
 
     private View fullscreenView;
@@ -1032,6 +1038,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         stopArenaDevices();
+        if (arenaAsr != null) arenaAsr.shutdown();
         io.shutdown();
         if (netCallback != null) {
             try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCallback); } catch (Exception ignored) { }
@@ -1285,7 +1292,8 @@ public class MainActivity extends AppCompatActivity {
                     if (arenaFace != null) arenaFace.stop();
                     return true;
                 }
-                withPermission(Manifest.permission.CAMERA, false, () -> startArenaFace(reply, id), () -> replyBool(reply, id, "ok", false));
+                final boolean mouth = msg.optBoolean("mouth", false);
+                withPermission(Manifest.permission.CAMERA, false, () -> startArenaFace(reply, id, mouth), () -> replyBool(reply, id, "ok", false));
                 return true;
             case "speechStart":
                 withPermission(Manifest.permission.RECORD_AUDIO, true, () -> {
@@ -1297,6 +1305,34 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             case "speechStop":
                 arenaSpeech.stop();
+                return true;
+            // Offline speech-to-text for content checks (the speech pack is downloaded once).
+            case "asrStatus": {
+                JSONObject st = asr().status();
+                try { st.put("replyTo", id); } catch (Exception ignored) { /* never */ }
+                reply.postMessage(st.toString());
+                return true;
+            }
+            case "asrDownload":
+                asr().download(m -> reply.postMessage(m.toString()));
+                replyBool(reply, id, "ok", true);
+                return true;
+            case "asrDelete":
+                asr().delete();
+                replyBool(reply, id, "ok", true);
+                return true;
+            case "asrStart": {
+                String grammar = msg.optString("grammar", "");
+                float rate = (float) msg.optDouble("rate", 16000);
+                boolean ok = asr().start(grammar.isEmpty() ? null : grammar, rate, m -> reply.postMessage(m.toString()));
+                replyBool(reply, id, "ok", ok);
+                return true;
+            }
+            case "asrFeed":
+                try { asr().feed(Base64.decode(msg.optString("b64", ""), Base64.DEFAULT)); } catch (IllegalArgumentException ignored) { /* bad chunk */ }
+                return true;
+            case "asrStop":
+                if (arenaAsr != null) arenaAsr.stop();
                 return true;
             case "appInfo":
                 JSONObject info = new JSONObject();
@@ -1410,15 +1446,17 @@ public class MainActivity extends AppCompatActivity {
             info.put("onDeviceSpeech", ArenaSpeech.onDeviceAvailable(this));
             info.put("speech", ArenaSpeech.anyAvailable(this));
             info.put("camera", getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT));
+            info.put("asr", !ArenaAsr.supported() ? "unsupported" : ArenaAsr.ready(this) ? "ready" : "missing");
+            info.put("mouth", true); // the camera can measure the lips (prize-week checks)
         } catch (Exception ignored) { /* send what we have */ }
         reply.postMessage(info.toString());
     }
 
-    private void startArenaFace(JavaScriptReplyProxy reply, int id) {
+    private void startArenaFace(JavaScriptReplyProxy reply, int id, boolean mouth) {
         if (arenaFace != null) arenaFace.stop();
         arenaFace = new ArenaFace(this, new ArenaFace.Listener() {
             @Override
-            public void onFace(boolean present, float yaw, float pitch, float smile) {
+            public void onFace(boolean present, float yaw, float pitch, float smile, float mouthOpen) {
                 try {
                     JSONObject m = new JSONObject();
                     m.put("type", "face");
@@ -1426,6 +1464,7 @@ public class MainActivity extends AppCompatActivity {
                     m.put("yaw", Math.round(yaw));
                     m.put("pitch", Math.round(pitch));
                     m.put("smile", Math.round(smile * 100) / 100.0);
+                    if (mouthOpen >= 0) m.put("mouth", Math.round(mouthOpen * 1000) / 1000.0);
                     reply.postMessage(m.toString());
                 } catch (Exception ignored) { /* page went away */ }
             }
@@ -1449,7 +1488,7 @@ public class MainActivity extends AppCompatActivity {
                     reply.postMessage(m.toString());
                 } catch (Exception ignored) { /* page went away */ }
             }
-        });
+        }, mouth);
         arenaFace.start(() -> replyBool(reply, id, "ok", true), () -> replyBool(reply, id, "ok", false));
     }
 
@@ -1457,6 +1496,7 @@ public class MainActivity extends AppCompatActivity {
     private void stopArenaDevices() {
         if (arenaFace != null) { arenaFace.stop(); arenaFace = null; }
         arenaSpeech.stop();
+        if (arenaAsr != null) arenaAsr.stop();
     }
 
     private boolean ignoresBatteryOptimizations() {

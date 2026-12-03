@@ -7,8 +7,18 @@
  *
  *   arenaStart  — emails a 6-digit sign-in code (rate limited)
  *   arenaVerify — checks the code, creates/loads the player, returns a token
- *   arenaSync   — adds new rounds (deduplicated, XP capped), settles last
- *                 week's league, and returns the league + boards
+ *   arenaSync   — adds new rounds (deduplicated, XP capped, timing checked),
+ *                 settles last week's league, and returns the league + boards
+ *   arenaPrizeReport — club admins: this week's top players with their
+ *                 fair-play numbers (Prize check in the admin dashboard)
+ *   arenaPrizeMark   — club admins: prize week on/off, verify or disqualify
+ *
+ * Prize weeks: when an admin turns them on, league XP only comes from rounds
+ * that pass the fair-play checks the app runs on the phone (camera sees the
+ * player's lips move with the voice, speech pack finds real sentences). These
+ * stop recordings, AI voices and random words, but the app's code is public, so
+ * a determined programmer could fake what it reports: the club should watch the
+ * top players play one round live before giving prizes.
  *
  * Collections (server-only; the security rules deny all client access
  * because nothing in firestore.rules matches them):
@@ -20,6 +30,9 @@
  *   arenaGroups/{week_tier_n} up to 30 players' weekly XP
  *   arenaBoards/top          all-time top 20
  *   arenaMicdrop/{day}       that day's Mic Drop top 20
+ *   arenaRounds/{week_pid}   a player's rounds that week, with fair-play numbers
+ *   arenaConfig/prize        prize week on/off (set by admins)
+ *   arenaPrize/{week}        admins' verify / disqualify marks for that week
  *
  * Email is sent from the club's Gmail with an app password, stored as two
  * secrets in Google Secret Manager (never in the code):
@@ -46,6 +59,9 @@ const MAX_ROUND_XP = 180; // 150 per round + a 30 XP quest chest
 const MAX_DAY_XP = 1500;
 const MAX_GUEST_XP = 3000; // XP earned before signing up that we accept
 const CODE_TTL_MS = 10 * 60 * 1000;
+const MAX_ROUNDS_HOUR = 40; // a round takes at least a minute with its screens
+const PRIZE_DAY_CAP = 800; // league XP a day in prize weeks (admins can change it)
+const LOG_MAX = 500; // rounds kept per player per week for Prize check
 const DAY_MS = 864e5;
 const IST_MS = 5.5 * 3600e3;
 
@@ -254,12 +270,71 @@ exports.arenaVerify = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => 
   return { token, player: publicPlayer(id, player) };
 });
 
+/* ───────────────────────── fair play ───────────────────────── */
+
+/**
+ * Prize weeks: does a round count for the league? Same rules as the app
+ * (arena/judge.js, fair()). 'no' = not counted; 'rv' = counted, noted for
+ * the admins; 'ok' = counted.
+ */
+function fairness(r) {
+  if (!r) return { ok: "no", why: "old" };
+  if (r.game === "forge") return r.fv === 1 ? { ok: "ok" } : { ok: "no", why: "forge" };
+  if (r.cam == null) return { ok: "no", why: "old" };
+  if (!r.cam) return { ok: "no", why: "camera" };
+  if (Number(r.fc) < 0.4) return { ok: "no", why: "face" };
+  if (r.lv === "fail") return { ok: "no", why: "lips" };
+  if (r.cv === "random" || r.cv === "offscript") return { ok: "no", why: "content" };
+  if (!r.asr) return { ok: "no", why: "pack" };
+  const notes = [];
+  if (r.lv === "weak" || r.lv === "none" || r.lv === "short") notes.push("lips");
+  if ((Number(r.ai) || 0) >= 2) notes.push("ai");
+  if (Number(r.lk) > 0.5) notes.push("looking");
+  if (r.cv === "offtopic" || r.cv === "unclear" || r.cv === "none") notes.push("content");
+  return notes.length ? { ok: "rv", why: notes.join(",") } : { ok: "ok" };
+}
+
+const num = (v, lo, hi, dp = 2) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return -1;
+  const m = Math.pow(10, dp);
+  return Math.round(Math.min(hi, Math.max(lo, n)) * m) / m;
+};
+const word = (v, allowed) => (allowed.includes(v) ? v : "");
+const CV = ["great", "good", "thin", "offtopic", "unclear", "random", "short", "onscript", "mixed", "offscript", "none", "na"];
+const LV = ["ok", "weak", "fail", "none", "short", "na"];
+
+/** The compact line kept for Prize check. */
+function logLine(r, x, lx, flag, f) {
+  return {
+    at: Number(r.at), g: r.game, m: String(r.mode || "free").slice(0, 10), x, lx,
+    s: clampInt(r.secs, 0, 3600), sp: clampInt(r.speakSec, 0, 3600), st: clampInt(r.stars, 0, 3),
+    cv: word(r.cv, CV), cs: clampInt(r.cs, -1, 100), cam: r.cam == null ? -1 : (r.cam ? 1 : 0),
+    fc: num(r.fc, -1, 1), lv: word(r.lv, LV), ls: num(r.ls, -1, 1), lk: num(r.lk, -1, 1),
+    ai: clampInt(r.ai, 0, 20), asr: r.asr ? 1 : 0, fv: r.fv == null ? -1 : clampInt(r.fv, 0, 1),
+    ok: f ? f.ok : "-", why: f ? String(f.why || "") : "", f: flag,
+  };
+}
+
+let prizeCache = null;
+let prizeCacheAt = 0;
+/** Prize week settings (cached for 20 s per server instance). */
+async function prizeConfig() {
+  const now = Date.now();
+  if (prizeCache && now - prizeCacheAt < 20000) return prizeCache;
+  const s = await db().doc("arenaConfig/prize").get();
+  prizeCache = s.exists ? { on: !!s.data().on, since: s.data().since || 0, dayCap: s.data().dayCap || PRIZE_DAY_CAP } : { on: false, since: 0, dayCap: PRIZE_DAY_CAP };
+  prizeCacheAt = now;
+  return prizeCache;
+}
+
 /* ───────────────────────── arenaSync ───────────────────────── */
 
 /** League result for one player from a finished (frozen) week's group. */
 function settle(groupData, pid, tier) {
   const m = (groupData && groupData.m) || {};
-  const rows = Object.entries(m).map(([k, v]) => ({ k, x: v.x || 0, n: v.n || "" }))
+  if (m[pid] && m[pid].dq) return { tier, text: "The club removed your result from last week's prize league." };
+  const rows = Object.entries(m).filter(([, v]) => !v.dq).map(([k, v]) => ({ k, x: v.x || 0, n: v.n || "" }))
     .sort((a, b) => b.x - a.x || a.n.localeCompare(b.n));
   const rank = rows.findIndex((r) => r.k === pid) + 1;
   if (!rank) return { tier, text: "" };
@@ -295,10 +370,12 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
   const today = dayKey(now);
   const yesterday = dayKey(now - DAY_MS);
   const pref = db().doc(`arenaPlayers/${pid}`);
+  const logRef = db().doc(`arenaRounds/${week}_${pid}`);
   const prof = d.profile || {};
+  const prize = await prizeConfig();
 
   const res = await db().runTransaction(async (tx) => {
-    const ps = await tx.get(pref);
+    const [ps, ls] = await Promise.all([tx.get(pref), tx.get(logRef)]);
     if (!ps.exists) return { gone: true };
     const p = ps.data();
     let tier = p.tier || 0;
@@ -319,38 +396,68 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
       weekXp = 0;
     }
 
-    // 2. New rounds: each counted once, XP capped per round and per day.
+    // 2. New rounds: each counted once, XP capped per round and per day, and the
+    //    timing must be possible (rounds can't overlap; at most 40 an hour; a
+    //    short round can't earn much). In prize weeks the league only counts
+    //    rounds that pass the fair-play checks.
     const seen = new Set(p.rids || []);
     const fresh = [];
     let dayXp = p.day === today ? (p.dayXp || 0) : 0;
+    let lday = p.lday === today ? (p.ldayXp || 0) : 0;
     let gained = 0;
+    let leagueGain = 0;
     let rounds = 0;
     let micdrop = null;
-    const list = (Array.isArray(d.rounds) ? d.rounds : []).slice(0, 50);
+    const spans = (Array.isArray(p.spans) ? p.spans : []).slice(-80);
+    const logs = [];
+    const list = (Array.isArray(d.rounds) ? d.rounds : []).slice(0, 50)
+      .filter((r) => r && typeof r === "object")
+      .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
     for (const r of list) {
-      if (!r || typeof r.rid !== "string" || !/^[a-z0-9]{8,40}$/.test(r.rid) || seen.has(r.rid)) continue;
+      if (typeof r.rid !== "string" || !/^[a-z0-9]{8,40}$/.test(r.rid) || seen.has(r.rid)) continue;
       seen.add(r.rid);
       fresh.push(r.rid);
       const at = Number(r.at);
       if (!GAMES.includes(r.game) || !(at > now - 14 * DAY_MS && at < now + 10 * 60e3)) continue;
-      const add = Math.min(clampInt(r.xp, 0, MAX_ROUND_XP), Math.max(0, MAX_DAY_XP - dayXp));
+      const secs = r.secs == null ? 30 : clampInt(r.secs, 0, 3600);
+      const endS = Math.round(at / 1000);
+      const startS = endS - secs;
+      let xp = clampInt(r.xp, 0, MAX_ROUND_XP);
+      let flag = "";
+      const cap = Math.min(MAX_ROUND_XP, 45 + 4 * secs);
+      if (secs < 8) { xp = Math.min(xp, 10); flag = "short"; } else if (xp > cap) { xp = cap; flag = "cap"; }
+      if (spans.some(([s0, e0]) => startS < e0 - 5 && endS > s0 + 5)) { xp = 0; flag = "overlap"; } else {
+        if (spans.filter(([, e0]) => e0 > endS - 3600 && e0 <= endS).length >= MAX_ROUNDS_HOUR) { xp = 0; flag = "rate"; }
+        spans.push([startS, endS]);
+      }
+      const add = Math.min(xp, Math.max(0, MAX_DAY_XP - dayXp));
       dayXp += add;
       gained += add;
       rounds++;
-      if (r.mode === "micdrop" && (r.micdrop === today || r.micdrop === yesterday)) {
+      let ladd = add;
+      let f = null;
+      if (prize.on && at >= (prize.since || 0)) {
+        f = fairness(r);
+        ladd = f.ok === "no" ? 0 : Math.min(add, Math.max(0, (prize.dayCap || PRIZE_DAY_CAP) - lday));
+        lday += ladd;
+      }
+      leagueGain += ladd;
+      logs.push(logLine(r, add, ladd, flag, f));
+      if (r.mode === "micdrop" && (r.micdrop === today || r.micdrop === yesterday) && flag !== "overlap" && flag !== "rate") {
         const score = clampInt(r.score, 0, 1000);
         if (!micdrop || score > micdrop.s) micdrop = { day: r.micdrop, s: score, g: cleanGrid(r.grid) };
       }
     }
+    spans.sort((a, b) => a[1] - b[1]);
 
     const name = cleanName(prof.name) || p.name || "Speaker";
     const avatar = prof.avatar && AVATARS.includes(prof.avatar) ? prof.avatar : (p.avatar || "🙂");
     const xp = (p.xp || 0) + gained;
     const level = levelFromXp(xp);
 
-    // 3. Join this week's league with the first XP of the week.
+    // 3. Join this week's league with the first league XP of the week.
     let ptr = null;
-    if (!group && gained > 0) {
+    if (!group && leagueGain > 0) {
       const ptrRef = db().doc(`arenaWeeks/${week}_${tier}`);
       const ps2 = await tx.get(ptrRef);
       let n = ps2.exists ? ps2.data().n || 0 : 0;
@@ -359,17 +466,21 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
       group = `${week}_${tier}_${n}`;
       ptr = { ref: ptrRef, data: { week, tier, n, count: count + 1 } };
     }
-    if (group) weekXp += gained;
+    if (group) weekXp += leagueGain;
 
     // ---- writes (all reads are done) ----
     if (ptr) tx.set(ptr.ref, ptr.data);
-    if (group && (gained > 0 || name !== p.name || avatar !== p.avatar || ptr)) {
+    if (group && (leagueGain > 0 || name !== p.name || avatar !== p.avatar || ptr)) {
       tx.set(db().doc(`arenaGroups/${group}`), { week, tier, m: { [pid]: { n: name, a: avatar, x: weekXp, l: level, c: !!p.club } } }, { merge: true });
+    }
+    if (logs.length) {
+      const old = ls.exists && Array.isArray(ls.data().list) ? ls.data().list : [];
+      tx.set(logRef, { pid, week, list: [...old, ...logs].slice(-LOG_MAX), updatedAt: now });
     }
     const upd = {
       name, avatar, xp, tier, group, weekXp, lastResult, resultWeek,
       week: group ? week : "",
-      day: today, dayXp, rounds: (p.rounds || 0) + rounds,
+      day: today, dayXp, lday: today, ldayXp: lday, spans: spans.slice(-80), rounds: (p.rounds || 0) + rounds,
       streak: d.state && d.state.streak != null ? clampInt(d.state.streak, 0, 3650) : (p.streak || 0),
       rids: [...(p.rids || []), ...fresh].slice(-300),
       lastSeen: now,
@@ -400,8 +511,12 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
 
   let standings = [];
   let rank = 0;
+  let dq = false;
   if (gs && gs.exists) {
-    standings = Object.entries(gs.data().m || {})
+    const m = gs.data().m || {};
+    dq = !!(m[pid] && m[pid].dq);
+    standings = Object.entries(m)
+      .filter(([, v]) => !v.dq) // disqualified by the club
       .map(([k, v]) => ({ name: v.n || "Speaker", avatar: v.a || "🙂", xp: v.x || 0, level: v.l || 1, club: !!v.c, me: k === pid }))
       .sort((a, b) => b.xp - a.xp || a.name.localeCompare(b.name));
     rank = standings.findIndex((r) => r.me) + 1;
@@ -410,12 +525,134 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
   const mark = (rows) => rows.map(({ p: id, ...r }) => ({ ...r, me: id === pid }));
   return {
     player: publicPlayer(pid, p),
-    league: { tierIndex: p.tier || 0, rank, standings, weekEnds: weekEndsMs(now), lastResult: p.resultWeek === week ? p.lastResult || "" : "", up: zones.up, down: zones.down },
+    league: { tierIndex: p.tier || 0, rank, standings, weekEnds: weekEndsMs(now), lastResult: p.resultWeek === week ? p.lastResult || "" : "", up: zones.up, down: zones.down, dq },
+    prize: prize.on ? { on: true, since: prize.since, dayCap: prize.dayCap } : null,
     boards: {
       top: mark(((top.exists && top.data().list) || []).map((r) => ({ p: r.p, name: r.n, avatar: r.a, club: !!r.c, level: r.l, xp: r.x }))),
       micdrop: { day: today, n: micdropNum(now), list: mark(((md.exists && md.data().list) || []).map((r) => ({ p: r.p, name: r.n, avatar: r.a, club: !!r.c, score: r.s, grid: r.g }))) },
     },
   };
+});
+
+/* ───────────────────────── Prize check (club admins) ───────────────────────── */
+
+/** Only club admins (role admin or core in users/{uid}, like the website's rules). */
+async function requireAdmin(req) {
+  const a = req.auth;
+  if (!a || !a.uid) throw new HttpsError("unauthenticated", "Sign in to the dashboard first.");
+  const provider = a.token && a.token.firebase && a.token.firebase.sign_in_provider;
+  if (provider === "anonymous") throw new HttpsError("permission-denied", "Only club admins can do this.");
+  const u = await db().doc(`users/${a.uid}`).get();
+  const role = u.exists ? String(u.data().role || "") : "";
+  if (!["admin", "core"].includes(role)) throw new HttpsError("permission-denied", "Only club admins can do this.");
+  return { uid: a.uid, name: (u.data().name || u.data().displayName || "").toString().slice(0, 60) };
+}
+
+const weekFor = (which, now) => weekKey(which === "last" ? now - 7 * DAY_MS : now);
+
+/** Every league group of a week (all tiers). */
+async function weekGroups(week) {
+  const ptrs = await Promise.all(TIER_NAMES.map((_, t) => db().doc(`arenaWeeks/${week}_${t}`).get()));
+  const ids = [];
+  ptrs.forEach((s, t) => { if (s.exists) for (let i = 0; i <= (s.data().n || 0); i++) ids.push(`${week}_${t}_${i}`); });
+  const snaps = await Promise.all(ids.map((id) => db().doc(`arenaGroups/${id}`).get()));
+  return snaps.map((s, i) => ({ id: ids[i], tier: Number(ids[i].split("_")[1]) || 0, m: s.exists ? s.data().m || {} : {} }));
+}
+
+/** One player's week, summed up for the admins. */
+function summarise(list) {
+  const out = { rounds: list.length, counted: 0, notCounted: {}, notes: {}, flags: {}, cam: 0, fc: 0, ls: 0, lsN: 0, speakMin: 0, days: 0, content: {} };
+  const days = new Set();
+  let fcN = 0;
+  for (const r of list) {
+    days.add(dayKey(r.at || 0));
+    out.speakMin += (r.sp || 0) / 60;
+    if (r.ok === "no") out.notCounted[r.why || "?"] = (out.notCounted[r.why || "?"] || 0) + 1; else out.counted++;
+    if (r.ok === "rv") String(r.why || "").split(",").filter(Boolean).forEach((k) => { out.notes[k] = (out.notes[k] || 0) + 1; });
+    if (r.f) out.flags[r.f] = (out.flags[r.f] || 0) + 1;
+    if (r.cam === 1) out.cam++;
+    if (r.fc >= 0) { out.fc += r.fc; fcN++; }
+    if (r.ls >= 0) { out.ls += r.ls; out.lsN++; }
+    if (r.cv) out.content[r.cv] = (out.content[r.cv] || 0) + 1;
+  }
+  out.fc = fcN ? Math.round(out.fc / fcN * 100) / 100 : -1;
+  out.ls = out.lsN ? Math.round(out.ls / out.lsN * 100) / 100 : -1;
+  out.speakMin = Math.round(out.speakMin);
+  out.days = days.size;
+  const no = Object.values(out.notCounted).reduce((a, b) => a + b, 0);
+  const bad = (out.notCounted.lips || 0) + (out.notCounted.content || 0);
+  const timing = (out.flags.overlap || 0) + (out.flags.rate || 0);
+  const noteN = Object.values(out.notes).reduce((a, b) => a + b, 0);
+  out.risk = !list.length ? "none"
+    : bad >= 3 || timing >= 2 || (out.notes.ai || 0) >= 3 || (list.length >= 5 && bad / list.length > 0.25) ? "suspicious"
+      : no / list.length > 0.3 || noteN / list.length > 0.3 || timing ? "check" : "clean";
+  return out;
+}
+
+exports.arenaPrizeReport = onCall({ cors: true, timeoutSeconds: 60 }, async (req) => {
+  await requireAdmin(req);
+  const now = Date.now();
+  const which = req.data && req.data.week === "last" ? "last" : "this";
+  const week = weekFor(which, now);
+  const [groups, marksSnap, prize] = await Promise.all([weekGroups(week), db().doc(`arenaPrize/${week}`).get(), prizeConfig()]);
+  const marks = (marksSnap.exists && marksSnap.data().marks) || {};
+  const all = [];
+  groups.forEach((g) => Object.entries(g.m).forEach(([pid, v]) => all.push({ pid, group: g.id, tier: g.tier, name: v.n || "Speaker", avatar: v.a || "🙂", club: !!v.c, xp: v.x || 0, dq: !!v.dq })));
+  all.sort((a, b) => b.xp - a.xp || a.name.localeCompare(b.name));
+  const top = all.slice(0, 25);
+  const [logs, players] = await Promise.all([
+    Promise.all(top.map((r) => db().doc(`arenaRounds/${week}_${r.pid}`).get())),
+    Promise.all(top.map((r) => db().doc(`arenaPlayers/${r.pid}`).get())),
+  ]);
+  const rows = top.map((r, i) => {
+    const list = logs[i].exists && Array.isArray(logs[i].data().list) ? logs[i].data().list : [];
+    const p = players[i].exists ? players[i].data() : {};
+    return { ...r, email: p.email || "", level: levelFromXp(p.xp || 0), mark: marks[r.pid] || null, sum: summarise(list), recent: list.slice(-40).reverse() };
+  });
+  return {
+    week, which, weekEnds: weekEndsMs(which === "last" ? now - 7 * DAY_MS : now), players: all.length,
+    prize: { on: prize.on, since: prize.since, dayCap: prize.dayCap }, rows,
+    tiers: TIER_NAMES,
+  };
+});
+
+exports.arenaPrizeMark = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
+  const admin_ = await requireAdmin(req);
+  const d = req.data || {};
+  const now = Date.now();
+  if (d.action === "mode") {
+    const ref = db().doc("arenaConfig/prize");
+    const cur = await ref.get();
+    const was = cur.exists ? cur.data() : {};
+    const on = !!d.on;
+    const dayCap = d.dayCap != null ? clampInt(d.dayCap, 100, MAX_DAY_XP) : (was.dayCap || PRIZE_DAY_CAP);
+    const next = { on, dayCap, since: on ? (was.on ? was.since || now : now) : 0, by: admin_.uid, byName: admin_.name, at: now };
+    await ref.set(next);
+    prizeCache = { on, since: next.since, dayCap };
+    prizeCacheAt = now;
+    return { ok: true, prize: { on, since: next.since, dayCap } };
+  }
+  if (d.action === "mark") {
+    const week = weekFor(d.week === "last" ? "last" : "this", now);
+    const pid = String(d.pid || "");
+    const group = String(d.group || "");
+    const status = ["ok", "dq", ""].includes(d.status) ? d.status : null;
+    if (!/^[a-f0-9]{32}$/.test(pid) || status == null || !group.startsWith(week + "_")) throw new HttpsError("invalid-argument", "Something's missing. Refresh and try again.");
+    const gref = db().doc(`arenaGroups/${group}`);
+    const mref = db().doc(`arenaPrize/${week}`);
+    await db().runTransaction(async (tx) => {
+      const [gs, ms] = await Promise.all([tx.get(gref), tx.get(mref)]);
+      const m = gs.exists ? gs.data().m || {} : {};
+      if (!m[pid]) throw new HttpsError("not-found", "That player isn't in this league group.");
+      const marks = (ms.exists && ms.data().marks) || {};
+      if (status) marks[pid] = { s: status, note: String(d.note || "").replace(/[<>]/g, "").slice(0, 200), by: admin_.uid, byName: admin_.name, at: now };
+      else delete marks[pid];
+      tx.set(mref, { week, marks, updatedAt: now });
+      tx.set(gref, { m: { [pid]: { ...m[pid], dq: status === "dq" } } }, { merge: true });
+    });
+    return { ok: true };
+  }
+  throw new HttpsError("invalid-argument", "Unknown action.");
 });
 
 /** Keeps a document's `list` as the top 20 by score(r); one row per player. */
@@ -438,4 +675,4 @@ function upsertTop(ref, row, score, keepBest = false) {
 }
 
 // For tests (not enumerable, so index.js doesn't export it as a function).
-Object.defineProperty(exports, "_arena", { enumerable: false, value: { settle, zonesFor, levelFromXp, cleanName, cleanGrid, weekKey, weekEndsMs, dayKey, emailId, codeHash, normEmail } });
+Object.defineProperty(exports, "_arena", { enumerable: false, value: { settle, zonesFor, levelFromXp, cleanName, cleanGrid, weekKey, weekEndsMs, dayKey, emailId, codeHash, normEmail, fairness, summarise, resetPrizeCache: () => { prizeCache = null; } } });

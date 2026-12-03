@@ -46,14 +46,32 @@ class VoiceDSP {
   /** Feeds input samples; calls onFrame(Float32Array[7]) every 20 ms. */
   push(input, onFrame) {
     const r = this.ratio;
+    const tap = this.onSample;
     for (let i = 0; i < input.length; i++) {
       this.decAcc += input[i];
       if (++this.decN < r) continue;
       const s = this.decAcc / r;
       this.decAcc = 0;
       this.decN = 0;
+      if (tap) tap(s);
       this.sample(s, onFrame);
     }
+  }
+
+  /**
+   * Content checks: while on, collects the ~16 kHz audio as 16-bit chunks of
+   * about 200 ms and hands each to onChunk (it goes to the phone's offline
+   * speech-to-text, never off the phone).
+   */
+  pcm(on, onChunk) {
+    if (!on) { this.onSample = null; return; }
+    const size = Math.round(this.fs * 0.2);
+    let buf = new Int16Array(size), n = 0;
+    this.onSample = (s) => {
+      const v = s * 32767;
+      buf[n++] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+      if (n === size) { onChunk(buf); buf = new Int16Array(size); n = 0; }
+    };
   }
 
   sample(s, onFrame) {
@@ -154,7 +172,11 @@ if (typeof registerProcessor === 'function') {
       this.batch = new Float32Array(7 * 2);
       this.count = 0;
       this.alive = true;
-      this.port.onmessage = (e) => { if (e.data === 'stop') this.alive = false; };
+      this.port.onmessage = (e) => {
+        if (e.data === 'stop') this.alive = false;
+        else if (e.data === 'pcm:on') this.dsp.pcm(true, (b) => this.port.postMessage({ pcm: b, rate: this.dsp.fs }, [b.buffer]));
+        else if (e.data === 'pcm:off') this.dsp.pcm(false);
+      };
       this.onFrame = (f) => {
         this.batch.set(f, this.count * 7);
         if (++this.count === 2) {

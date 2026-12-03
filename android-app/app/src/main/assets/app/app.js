@@ -916,6 +916,32 @@ function toggleTheme() {
   const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', next);
   try { localStorage.setItem('unscripted-theme', next); } catch (_) { /* ignore */ }
+  decorateArt();
+}
+
+/* ───────────────────────── abstract art (orange, black, cream) ───────────────────────── */
+
+// Each page gets its own small print next to its title; the same art in light
+// and dark, on a cream or black ground.
+const PAGE_ART = { events: ['arches', 3], speeches: ['waves', 5], team: ['grid', 2], gallery: ['cutout', 4] };
+function decorateArt() {
+  const A = window.UXArt;
+  if (!A) return;
+  const light = document.documentElement.getAttribute('data-theme') === 'light';
+  const tone = light ? 'paper' : 'ink';
+  Object.entries(PAGE_ART).forEach(([view, [kind, seed]]) => {
+    const head = $(`.view[data-view="${view}"] .large-title`);
+    if (!head) return;
+    let plate = $('.art-plate', head);
+    if (!plate) { plate = document.createElement('span'); plate.className = 'art-plate'; plate.setAttribute('aria-hidden', 'true'); head.appendChild(plate); }
+    plate.style.backgroundImage = A.url(kind, seed, { w: 200, h: 200, tone });
+  });
+  const root = document.documentElement.style;
+  root.setProperty('--art-empty', A.url('orbit', 11, { w: 128, h: 128, tone, grain: false }));
+  const card = $('#arenaCard .arena-art');
+  if (card) card.style.backgroundImage = A.url('orbit', 21, { w: 420, h: 200, tone: 'clear', grain: false, quiet: true });
+  const signin = $('.signin-art');
+  if (signin) signin.style.backgroundImage = A.url('halo', 8, { w: 420, h: 300, tone: 'clear', quiet: true });
 }
 
 /* ───────────────────────── wiring ───────────────────────── */
@@ -1112,7 +1138,19 @@ function startApp(route) {
   post({ type: 'ready' });
 }
 
+// "Meet Echo": once, the first time the app opens after it's installed.
+function maybeIntro() {
+  try {
+    if (localStorage.getItem('ux-intro-seen')) return false;
+    localStorage.setItem('ux-intro-seen', String(Date.now()));
+  } catch (_) { return false; }
+  if (!window.UXIntro) return false;
+  window.UXIntro.play();
+  return true;
+}
+
 async function boot() {
+  decorateArt();
   const route = initialRoute();
   const isLaunch = new URLSearchParams(location.search).has('app-launch');
   const session = await readSession();
@@ -1130,6 +1168,7 @@ async function boot() {
   // Nobody is signed in, so there's nothing worth going "back" to.
   if (!session) { post({ type: 'resetHistory' }); post({ type: 'signedOut' }); }
   startApp(route);
+  maybeIntro();
 }
 
 boot();

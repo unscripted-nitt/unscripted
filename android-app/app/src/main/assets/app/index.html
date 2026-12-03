@@ -11,6 +11,8 @@
 <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;0,9..40,800;1,9..40,400&family=Playfair+Display:ital,wght@0,700;0,800;0,900;1,700;1,800&display=swap" />
 <link rel="stylesheet" href="/app/app.css" />
+<script src="/app/art.js"></script>
+<script src="/app/intro.js" defer></script>
 <script type="module" src="/app/app.js"></script>
 </head>
 <body>
@@ -63,7 +65,7 @@
       </div>
 
       <button class="arena-card" data-action="arena" id="arenaCard" hidden>
-        <span class="arena-rays" aria-hidden="true"></span>
+        <span class="arena-art" aria-hidden="true"></span>
         <span class="arena-notes" aria-hidden="true"><i>♪</i><i>★</i><i>♫</i><i>✦</i></span>
         <span class="arena-echo" aria-hidden="true">
           <svg viewBox="0 0 120 140">
@@ -262,6 +264,7 @@
   <section class="view" data-view="signin" aria-label="Sign in">
     <div class="signin">
       <div class="signin-glow" aria-hidden="true"></div>
+      <div class="signin-art" aria-hidden="true"></div>
       <img src="/app/img/mark.png" alt="Unscripted" class="signin-mark" />
       <h1 class="signin-title" id="signinTitle">Welcome back</h1>
       <p class="signin-sub" id="signinSub">Sign in with your NIT Trichy webmail. You'll only need to do this once.</p>

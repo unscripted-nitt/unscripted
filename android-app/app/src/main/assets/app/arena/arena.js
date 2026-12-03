@@ -111,6 +111,8 @@
     seenChapters: [],
   });
   let S = Object.assign(fresh(), A.load() || {});
+  /** Prize week: the club turned on fair-play checks for the league (signed-in players). */
+  const prizeOn = () => !!(S.account && S.prize && S.prize.on);
   if (!Array.isArray(S.seenChapters)) S.seenChapters = [];
   if (!S.settings.roundSecs) S.settings.roundSecs = 120;
   const save = (now) => A.save(S, now);
@@ -172,6 +174,10 @@
 
   /* ───────────────────────── toasts, sheets, modals ───────────────────────── */
   let toastT = 0;
+  // Abstract art (orange, black, cream) as a CSS custom property for inline styles.
+  const art = (kind, seed, o = {}) => (window.UXArt ? `--art:${window.UXArt.url(kind, seed, { w: 360, h: 200, tone: 'clear', quiet: true, ...o }).replace(/"/g, "'")}` : '');
+  const CH_ART = ['arches', 'orbit', 'split', 'nest', 'curve'];
+
   function toast(text, ms = 2600) {
     const t = $('#toast');
     t.textContent = text;
@@ -260,6 +266,7 @@
     if (open) return open;
     const el = document.createElement('div');
     el.className = 'ga-page';
+    el.setAttribute('style', art('waves', 'pg' + kind, { w: 300, h: 60, grain: false }));
     el.innerHTML = `<div class="ga-page-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><b>${kind === 'leagues' ? 'Leagues' : 'You'}</b></div><div class="ga-page-body"></div>`;
     document.body.appendChild(el);
     requestAnimationFrame(() => el.classList.add('on'));
@@ -288,7 +295,35 @@
     if (t === 'journey') { const j = $('#journey'); if (j) smoothScrollTo(j.getBoundingClientRect().top + window.scrollY - 70, 700); return; }
     renderHome();
   }
-  function renderAll() { renderTop(); renderHome(); openPages.forEach((p) => p.render()); }
+  function renderAll() {
+    renderTop(); renderHome(); openPages.forEach((p) => p.render());
+    if (moodPending && !inGame()) { const f = moodPending; moodPending = null; setTimeout(f, 700); }
+  }
+
+  /* League moments: a drop gets broken hearts and a sad trombone, a climb gets confetti. */
+  let moodPending = null;
+  const inGame = () => { const l = $('#layer'); return !!(l && !l.hidden) || !!current; };
+  function leagueMood(prev, next) {
+    if (!next) return;
+    let run = null;
+    const res = next.lastResult || '';
+    if (res && res !== S.seenResult) {
+      S.seenResult = res;
+      if (/dropped/.test(res)) run = () => { A.heartbreak(); toast(res, 5200); };
+      else if (/moved up/.test(res)) run = () => { A.confetti(1); A.sfx.levelUp(); toast(res, 5200); };
+    } else if (prev && prev.rank && next.rank && prev.weekEnds === next.weekEnds && (next.standings || []).length > 1) {
+      if (next.rank > prev.rank && Date.now() - (S.lastSadAt || 0) > 3 * 3600e3) {
+        S.lastSadAt = Date.now();
+        const n = next.rank - prev.rank;
+        run = () => { A.heartbreak(); toast(`You slipped ${n} place${n > 1 ? 's' : ''} to #${next.rank} in your league. Win it back with a round!`, 5200); };
+      } else if (next.up && next.rank <= next.up && prev.rank > next.up) {
+        run = () => { A.confetti(0.8); A.sfx.good(); toast(`You're in the promotion zone (#${next.rank})!`, 4200); };
+      }
+    }
+    if (!run) return;
+    if (inGame()) moodPending = run; else setTimeout(run, 400);
+  }
+
 
   /** Eased scroll (also used by the journey fly-through). */
   function smoothScrollTo(y, ms = 900) {
@@ -322,7 +357,7 @@
     const ch = currentChapter();
     const qDone = S.quests.list.filter((q) => q.done).length;
     v.innerHTML = `
-      <div class="ga-card ga-hero ga-in" style="--i:0">
+      <div class="ga-card ga-hero ga-in" style="--i:0;${art('curve', 'hero' + A.dayNum() % 7)}">
         ${echo(mood)}
         <div style="flex:1;min-width:0"><div class="ga-bubble">${name ? `Hi ${esc(name)}! ` : ''}${esc(line)}</div></div>
       </div>
@@ -330,11 +365,11 @@
         ? `<button class="ga-btn ga-workout ga-in" style="--i:1" data-act="continue">${icon('bolt')}Continue: ${esc(ch.next.goal)}</button>`
         : `<button class="ga-btn ga-workout ga-in" style="--i:1" data-act="workout">${icon('bolt')}${wDone ? 'Train again' : 'Start today\'s workout'}<small>3 rounds · about 6 min</small></button>`}
       <div class="ga-today ga-in" style="--i:2">
-        <button class="ga-card ga-micdrop" data-act="micdrop">
+        <button class="ga-card ga-micdrop" data-act="micdrop" style="${art('waves', 'md' + micdropNum(), { w: 220, h: 90, grain: false })}">
           <span class="ga-micdrop-ic">${icon('drop')}</span>
           <span><b>Mic Drop #${micdropNum()}</b><small>${md ? `${md.score} · ${md.grid}` : 'Today\'s prompt'}</small></span>
         </button>
-        <button class="ga-card ga-qcard" data-act="quests">
+        <button class="ga-card ga-qcard" data-act="quests" style="${art('grid', 'q', { w: 200, h: 90, grain: false })}">
           <span class="ga-qrings">${S.quests.list.map((q) => { const d = questDef(q.id); const pct = Math.min(100, Math.round(q.prog / d.goal * 100)); return `<i style="--p:${pct}" class="${q.done ? 'done' : ''}"></i>`; }).join('')}</span>
           <span><b>Quests</b><small>${qDone}/3 done${S.quests.chest ? ' · chest ✓' : ''}</small></span>
         </button>
@@ -399,7 +434,7 @@
         return `<path class="seg ${lit && !flying ? 'lit' : ''} ${flying ? 'fly' : ''}" d="${seg(i)}" style="--c:${c.color}"/>`;
       }).join('');
       return `<div class="ga-chapter">
-        <button class="ga-chapter-head ga-in" style="--c:${c.color}" data-chapter="${ci}"><div><small>CHAPTER ${ci + 1}</small><b>${esc(c.name)}</b><span>${esc(c.sub)}</span></div><span class="ga-pill">${done}/${n}</span></button>
+        <button class="ga-chapter-head ga-in" style="--c:${c.color};${art(CH_ART[ci % CH_ART.length], 'ch' + ci, { w: 360, h: 110 })}" data-chapter="${ci}"><div><small>CHAPTER ${ci + 1}</small><b>${esc(c.name)}</b><span>${esc(c.sub)}</span></div><span class="ga-pill">${done}/${n}</span></button>
         <div class="ga-path" style="--n:${n};height:${h}px">
           <svg class="road" viewBox="0 0 100 ${h}" preserveAspectRatio="none">${c.nodes.slice(0, -1).map((_, i) => `<path class="base" d="${seg(i)}"/>`).join('')}${segs}</svg>
           ${c.nodes.map((node, i) => {
@@ -411,7 +446,7 @@
             const color = node.boss ? A.BOSSES[node.boss].color : g.color;
             const side = xs[i] < 50 ? 'left' : 'right';
             const ic = node.boss ? ({ dragon: 'dragon', blank: 'brain', clock: 'clock', heckler: 'mega' })[node.boss] : GAME_ICON[node.game];
-            return `<button class="ga-node ${side} ${unlocked ? '' : 'locked'} ${isCur ? 'current' : ''} ${node.boss ? 'boss' : ''} ${isNew ? 'fresh' : ''}" style="left:${xs[i]}%;top:${pts[i][1] - 32}px;--i:${i};--c:${unlocked ? color : '#2B2638'}" data-node="${node.id}">
+            return `<button class="ga-node ${side} ${unlocked ? '' : 'locked'} ${isCur ? 'current' : ''} ${node.boss ? 'boss' : ''} ${isNew ? 'fresh' : ''}" style="left:${xs[i]}%;top:${pts[i][1] - 32}px;--i:${i};--c:${unlocked ? color : '#2A2421'}" data-node="${node.id}">
               ${isCur ? echo('happy') : ''}
               <span class="disc">${unlocked ? icon(ic) : icon('lock', '#8F86A6')}</span>
               ${node.boss ? '' : `<span class="nstars">${[0, 1, 2].map((k) => `<i class="${k < stars ? 'on' : ''}"></i>`).join('')}</span>`}
@@ -504,6 +539,7 @@
       <small style="color:var(--mid);font-weight:700">${ends ? `Ends in ${days ? days + 'd ' : ''}${hours}h` : 'Weekly league'}</small>
       <div class="ga-tiers">${TIERS.map((t, i) => `<i style="--c:${t.c2}" class="${i <= ti ? 'on' : ''}"></i>`).join('')}</div>
       ${lg && lg.lastResult ? `<p class="ga-note" style="margin:8px 0 0">${esc(lg.lastResult)}</p>` : ''}</div>
+      ${prizeOn() ? `<button class="ga-card ga-prize ga-in" data-act="prizehow"><span class="ic">${icon('crown', '#FBBF24')}</span><span><b>Prize week</b><small>${lg && lg.dq ? 'The club took you out of this week\'s prize league. Talk to the team if you think that\'s a mistake.' : 'Rounds count when the camera sees you speaking and your words make sense. Tap for the rules.'}</small></span><span class="go">›</span></button>` : ''}
       ${rows.length ? `<div class="ga-rows">${rows.map((r, i) => {
         const rank = i + 1;
         const up = lg.up != null ? lg.up : rows.length >= 10 ? Math.max(3, Math.round(rows.length * 0.24)) : 3;
@@ -564,6 +600,8 @@
         ${setRow('haptics', 'Vibration', 'Taps on stars, fillers and wins')}
         <div class="ga-set"><span><b>Battery saver</b><small>Simpler graphics, no camera</small></span><div class="ga-seg" data-seg="lite">${['auto', 'on', 'off'].map((k) => `<button class="${S.settings.lite === k ? 'on' : ''}" data-v="${k}">${k === 'auto' ? 'Auto' : k === 'on' ? 'On' : 'Off'}</button>`).join('')}</div></div>
         <div class="ga-set"><span><b>Camera in Living Audience</b><small>Checks eye contact. Stays on your phone.</small></span><button class="ga-switch ${S.settings.camera ? 'on' : ''}" data-set="camera"></button></div>
+        ${prizeOn() ? `<div class="ga-set"><span><b>Camera in prize weeks</b><small>Checks your lips move with your voice, so prize rounds count. Stays on your phone.</small></span><button class="ga-switch ${S.settings.prizeCam ? 'on' : ''}" data-set="prizeCam"></button></div>` : ''}
+        ${['unsupported', 'none', 'unknown'].includes(A.Asr.state) ? '' : `<div class="ga-set"><span><b>Content checks</b><small>${A.Asr.state === 'ready' ? 'Speech pack installed. Echo understands your words.' : 'Get the speech pack (36 MB, once) so the games check what you say.'}</small></span><button class="ga-link" data-act="speechpack" style="padding:6px 0">${A.Asr.state === 'ready' ? 'Manage' : 'Get it'}</button></div>`}
         ${S.account ? `<div class="ga-set"><span><b>${esc(S.account.email)}</b><small>Signed in · synced ${S.lastSync ? timeAgo(S.lastSync) : 'not yet'}</small></span><button class="ga-link" data-act="signout">Sign out</button></div>` : ''}
       </div>`;
     drawRadar($('#radar', v));
@@ -578,7 +616,12 @@
   function cardHtml(w) {
     const got = S.cards[w.word];
     const r = A.RARITY[w.rarity];
-    return `<div class="ga-wcard ${got ? w.rarity : 'off'}" style="--rc:${r.color}"><small>${got ? r.name.toUpperCase() : '???'}</small>${got ? esc(w.word) : '· · ·'}</div>`;
+    if (!got) return `<div class="ga-wcard off" style="--rc:${r.color}"><small>???</small>· · ·</div>`;
+    const tone = { c: 'paper', r: 'ink', e: 'ember', l: 'ink' }[w.rarity] || 'ink';
+    const kinds = window.UXArt ? window.UXArt.kinds : [];
+    const kind = kinds.length ? kinds[window.UXArt.hash(w.word) % kinds.length] : '';
+    const bg = kind ? art(kind, w.word, { w: 100, h: 140, tone, quiet: false, grain: false }) : '';
+    return `<div class="ga-wcard got ${w.rarity}" style="--rc:${r.color};${bg}"><i class="art"></i><small>${r.name.toUpperCase()}</small><b>${esc(w.word)}</b></div>`;
   }
   function timeAgo(ms) {
     const m = Math.round((Date.now() - ms) / 60000);
@@ -616,7 +659,7 @@
         g.closePath(); g.stroke();
       }
       const grad = g.createLinearGradient(0, 0, size, size);
-      grad.addColorStop(0, 'rgba(255,138,76,.55)'); grad.addColorStop(1, 'rgba(139,92,246,.55)');
+      grad.addColorStop(0, 'rgba(255,138,76,.6)'); grad.addColorStop(1, 'rgba(224,83,14,.5)');
       g.beginPath();
       keys.forEach((key, i) => { const r = R * val(key) * e; const x = cx + Math.cos(ang(i)) * r, y = cy + Math.sin(ang(i)) * r; i ? g.lineTo(x, y) : g.moveTo(x, y); });
       g.closePath(); g.fillStyle = grad; g.fill(); g.strokeStyle = '#FFB074'; g.lineWidth = 2; g.stroke();
@@ -742,13 +785,47 @@
     if (mod.wantsCamera && S.settings.camera !== false && !A.prefs.lite && A.inApp && A.device.camera !== false) A.Face.warm();
   }
 
+  /**
+   * Prize week, before a mic round: the speech pack (checks the words) and the
+   * front camera (checks the lips move with the voice). False if the round closed.
+   */
+  let prizeSkip = { pack: 0, cam: 0 }; // "not now" answers, remembered for half an hour (workouts ask once)
+  async function prizeReady(sess) {
+    if (A.Asr.state === 'missing' && Date.now() > prizeSkip.pack) {
+      const v = await modal(`${icon('crown', '#FBBF24')}<h2 style="font-size:22px">Prize week</h2><p class="ga-note">Rounds count for the prize league when Echo can check your words. Get the speech pack first: about 36 MB, once.</p>
+        <button class="ga-btn" data-v="get" style="margin-top:14px">Get the speech pack</button><button class="ga-btn ghost" data-v="skip">Play without counting</button>`);
+      if (sess.closed) return false;
+      if (v === 'get') { sess.close(); setTimeout(speechPackSheet, 260); return false; }
+      if (v !== 'skip') { sess.close(); return false; }
+      prizeSkip.pack = Date.now() + 30 * 60e3;
+    }
+    if (A.inApp && A.device.camera !== false && (S.settings.prizeCam || Date.now() > prizeSkip.cam)) {
+      if (!S.settings.prizeCam) {
+        const v = await modal(`${icon('camera', '#fff')}<h2 style="font-size:22px">Prize week: camera on</h2><p class="ga-note">To keep prizes fair, the front camera checks that your lips move with your voice, so recordings and AI voices can't win. It all happens on your phone: no photos, no video, nothing leaves it.</p>
+          <button class="ga-btn" data-v="yes" style="margin-top:14px">Turn on the camera</button><button class="ga-btn ghost" data-v="no">Not this round</button>`);
+        if (sess.closed) return false;
+        if (v === 'yes') { S.settings.prizeCam = true; save(); } else if (v === 'no') prizeSkip.cam = Date.now() + 30 * 60e3; else { sess.close(); return false; }
+      }
+      if (S.settings.prizeCam) {
+        sess.camera = await A.Face.start({ mouth: true });
+        if (sess.closed) { A.Face.stop(); return false; }
+        if (!sess.camera) toast('The camera didn\'t start, so this round won\'t count for the prize league.');
+      }
+    }
+    return true;
+  }
+
   async function startGame(sess) {
     const mod = sess.mod;
     A.haptic('click');
+    sess.prize = prizeOn();
     if (mod.usesMic !== false) {
       // Camera for the Living Audience (optional, asked once). Done before the
       // mic: Android's permission dialog pauses the page, which would stop a live round.
-      if (mod.wantsCamera && !A.prefs.lite && A.inApp && A.device.camera !== false) {
+      if (sess.prize) {
+        // Prize week: the speech pack checks the words, the camera checks the lips.
+        if (!(await prizeReady(sess))) return;
+      } else if (mod.wantsCamera && !A.prefs.lite && A.inApp && A.device.camera !== false) {
         if (S.settings.camera == null) {
           const v = await modal(`${icon('camera', '#fff')}<h2 style="font-size:22px">Use the camera?</h2><p class="ga-note">The audience reacts when you look at them. The camera only checks which way you're facing — no photos, nothing leaves your phone.</p>
             <button class="ga-btn" data-v="yes" style="margin-top:14px">Use camera</button><button class="ga-btn ghost" data-v="no">Voice only</button>`);
@@ -919,8 +996,17 @@
       end: (res) => finishGame(sess, res),
       abort: () => sess.close(),
       prefs: A.prefs, device: A.device,
+      /** Free-talk games say what the topic is (and when it changes) so content can be judged. */
+      setTopic(t) { if (t && !sess.topics.includes(t)) sess.topics.push(t); },
+      asr: A.Asr,
     };
-    if (mod.usesMic !== false) { A.Voice.startRound(); A.Voice.onFrame(micFrame); }
+    sess.topics = [];
+    if (mod.usesMic !== false) {
+      A.Voice.startRound(); A.Voice.onFrame(micFrame);
+      if (sess.prize) A.Live.start(); // lips vs voice, for the prize league
+      // Content checks: the phone's offline speech-to-text listens along (if the speech pack is in).
+      if (A.Asr.state === 'ready') sess.asrStart = A.Asr.start(mod.asrWords ? mod.asrWords(sess.opts) : null).catch(() => false);
+    }
     sess.startedAt = Date.now();
     try {
       sess.game = mod.create(api);
@@ -933,22 +1019,53 @@
   }
 
   /* ───────────────────────── results ───────────────────────── */
-  function finishGame(sess, res) {
+  // Games where people talk freely about a topic: their content is judged after the round.
+  const FREE_TALK = new Set(['flight', 'audience', 'mines', 'hotseat']);
+  async function finishGame(sess, res) {
     if (sess.done || sess.closed) return;
     sess.done = true;
+    if (A.Live.on) A.Live.stop();
+    const camOk = !!sess.camera && A.Face.on && !A.Face.failed;
     const voice = sess.mod.usesMic === false ? null : A.Voice.summary();
     if (sess.game && sess.game.stop) try { sess.game.stop(); } catch (_) { /* ignore */ }
     if (sess.stage) { sess.stage.destroy(); sess.stage = null; }
+    // Last words from the speech-to-text before the mic goes off.
+    let heard = null;
+    if (sess.asrStart) {
+      const started = await sess.asrStart;
+      if (started && A.Asr.on) {
+        screen(`<div class="ga-center">${echo('happy')}<h2>Listening back…</h2><p>Checking what you said.</p></div>`);
+        heard = await A.Asr.stop();
+      } else A.Asr.cancel();
+      if (sess.closed) return;
+    }
     A.Voice.stop();
     A.Face.stop();
     A.send('keepAwake', { on: false });
     const o = sess.opts;
-    const stars = clamp(res.stars | 0, 0, 3);
+    let stars = clamp(res.stars | 0, 0, 3);
     const speakSec = voice ? Math.round(voice.speakMs / 1000) : res.speakSec || 0;
     const fillers = voice ? voice.fillers.length : 0;
     const won = o.boss ? !!res.win : false;
     // A boss level is only cleared by beating the boss.
-    const goalMet = o.node ? (o.boss ? won : !!res.goalMet) : false;
+    let goalMet = o.node ? (o.boss ? won : !!res.goalMet) : false;
+    // Content: random words or a different topic don't earn stars.
+    let content = null;
+    let xpMult = 1;
+    const freeTalk = FREE_TALK.has(sess.id) || (sess.id === 'pause' && o.boss === 'clock');
+    if (heard && !heard.failed && freeTalk && (sess.topics.length || o.topic)) {
+      content = A.Judge.free({ words: heard.words, topic: (sess.topics.join(' . ') || o.topic || ''), speakSec });
+    } else if (res.content) {
+      content = res.content; // reading games judge as they go
+    }
+    if (content && A.Judge.EFFECT[content.verdict]) {
+      const eff = A.Judge.EFFECT[content.verdict];
+      stars = Math.min(stars, eff.maxStars);
+      xpMult = eff.xp;
+      if (eff.maxStars === 0 && !o.boss) goalMet = false;
+      if (eff.maxStars === 0 && o.boss && won) { stars = 0; }
+    }
+    sess.content = content;
     // XP
     let xp = 10 + stars * 10;
     if (goalMet) xp += 15;
@@ -956,7 +1073,7 @@
     if (o.workout) xp += 5;
     if (o.mode === 'micdrop') xp += 15;
     if (speakSec < 10 && sess.mod.usesMic !== false) xp = Math.min(xp, 10);
-    xp = clamp(Math.round(xp), 0, 150);
+    xp = clamp(Math.round(xp * xpMult), 0, 150);
     const before = A.levelFromXp(S.xp);
     S.xp += xp;
     const after = A.levelFromXp(S.xp);
@@ -1012,8 +1129,18 @@
       S.stats.micdrops++;
     }
     // history + sync queue
-    const round = { rid: Math.random().toString(36).slice(2, 10) + Date.now().toString(36), game: sess.id, mode: o.mode || 'free', at: Date.now(), stars, score: Math.round(res.score), xp: xp + chest, speakSec, fillers, title: res.title || '', node: o.node ? o.node.id : '', boss: won ? o.boss : '' };
+    const round = { rid: Math.random().toString(36).slice(2, 10) + Date.now().toString(36), game: sess.id, mode: o.mode || 'free', at: Date.now(), stars, score: Math.round(res.score), xp: xp + chest, speakSec, fillers, title: res.title || '', node: o.node ? o.node.id : '', boss: won ? o.boss : '',
+      secs: Math.round((Date.now() - (sess.startedAt || Date.now())) / 1000), cv: content ? content.verdict : (sess.mod.usesMic === false ? 'na' : 'none'), cs: content && content.score != null ? content.score : -1,
+      asr: heard && !heard.failed ? 1 : 0, ai: heard && heard.words ? A.Judge.aiHints(heard.words.map((x) => x.w).join(' ')) : 0 };
     if (o.mode === 'micdrop') { round.micdrop = A.dayKey(); round.grid = res.grid || ''; }
+    // Prize week: the fair-play numbers go with the round (the server decides).
+    let fair = null;
+    if (sess.prize) {
+      round.pz = 1;
+      if (sess.mod.usesMic === false) round.fv = res.fv == null ? 0 : res.fv;
+      else Object.assign(round, A.Live.summary(camOk));
+      fair = A.Judge && A.Judge.fair ? A.Judge.fair(round) : { ok: 'no', why: 'old' };
+    }
     S.history.unshift(round);
     S.history = S.history.slice(0, 30);
     S.queue.push(round);
@@ -1023,7 +1150,7 @@
     save(true);
     const review = voice ? buildReview(voice, res, sess) : null;
     sess.review = review;
-    const show = () => { if (!sess.closed) showResults(sess, res, { stars, xp, chest, before, after, newBest, newBadges, newQuests, streakUp, voice, review, won, goalMet }); };
+    const show = () => { if (!sess.closed) showResults(sess, res, { stars, xp, chest, before, after, newBest, newBadges, newQuests, streakUp, voice, review, won, goalMet, content, fair }); };
     // Beat a boss: it turns to stone and shatters into music notes first.
     if (won && A.Cine) A.Cine.bossDefeat(o.boss).then(show); else show();
     scheduleSync();
@@ -1050,6 +1177,28 @@
     return got.filter(Boolean);
   }
 
+  /** What the round's content check found (or how to turn content checks on). */
+  function contentLine(sess, c) {
+    if (c && A.Judge.EFFECT[c.verdict]) {
+      const eff = A.Judge.EFFECT[c.verdict];
+      return `<div class="ga-content" style="--c:${eff.color}"><span class="dot"></span><span><b>Content: ${esc(eff.label)}</b><small>${esc(c.note || '')}</small></span></div>`;
+    }
+    if (FREE_TALK.has(sess.id) || sess.id === 'pause' || sess.id === 'racer') {
+      if (A.Asr.state === 'missing') return '<button class="ga-content off" data-act="speechpack"><span class="dot"></span><span><b>Content not checked</b><small>Get the speech pack so Echo can understand your words.</small></span></button>';
+    }
+    return '';
+  }
+
+  /** Prize week: did this round count for the prize league, and if not, why. */
+  function prizeLine(f) {
+    if (!f) return '';
+    // An app too old for the speech pack can't fix that with a download: it needs the update.
+    const why = f.why === 'pack' && A.Asr.state === 'none' ? 'old' : f.why;
+    if (f.ok === 'no') return `<div class="ga-content ga-prizeline" style="--c:#FB923C"><span class="dot"></span><span><b>Not counted for the prize league</b><small>${esc('This round didn\'t count because ' + ((A.Judge && A.Judge.fair.text[why]) || 'this version of the app can\'t run the prize checks. Update the app to play prize rounds.'))}</small></span></div>`;
+    const tip = f.ok === 'rv' && /lips/.test(f.why || '') ? 'Tip: keep your face in good light so the camera sees your lips.' : 'Checked on your phone: your voice, your words.';
+    return `<div class="ga-content ga-prizeline" style="--c:#FBBF24"><span class="dot"></span><span><b>🏆 Counts for this week's prize league</b><small>${esc(tip)}</small></span></div>`;
+  }
+
   function showResults(sess, res, r) {
     const meta = A.GAMES[sess.id];
     const o = sess.opts;
@@ -1062,12 +1211,14 @@
       ...(r.chest ? [`<div class="ga-unlock"><span class="bd">${icon('chest')}</span><span><b>Daily quests complete!</b><small>+${r.chest} XP${S.streak.freezes ? ' · streak freeze ready' : ''}</small></span></div>`] : []),
       ...r.newBadges.map((b) => `<div class="ga-unlock"><span class="bd">${icon(b.icon)}</span><span><b>Badge: ${esc(b.name)}</b><small>${esc(b.desc)}</small></span></div>`),
     ].slice(0, 2).join('');
-    const el = screen(`<div class="ga-results" style="--g1:${meta.grad[0]}">
+    const el = screen(`<div class="ga-results" style="--g1:${meta.grad[0]};${art(r.stars >= 2 ? 'arches' : 'orbit', sess.id + r.stars, { w: 400, h: 260 })}">
       <div class="ga-bigstars">${[0, 1, 2].map(() => '<i></i>').join('')}</div>
       <h1>${esc(head)}</h1><p class="sub">${esc(line)}</p>
       <div class="ga-scorebig" id="rScore">0</div><small class="ga-scorelbl">${esc(res.scoreLabel || 'SCORE')}${r.newBest ? ' · NEW BEST!' : ''}</small>
       ${o.node ? `<p style="margin:10px 0 0"><span class="ga-pill" style="color:${r.goalMet || r.won ? '#86EFAC' : '#FCA5A5'}">${r.goalMet || r.won ? '✓' : '✗'} ${esc(o.node.goal)}</span></p>` : ''}
       <div class="ga-metrics">${metrics.map((m, i) => `<div class="ga-metric" style="--i:${i}"><b>${esc(m.value)}</b><small>${esc(m.label)}</small></div>`).join('')}</div>
+      ${contentLine(sess, r.content)}
+      ${prizeLine(r.fair)}
       <div class="ga-xpgain"><b>+${r.xp + r.chest} XP</b><div class="ga-xpbar"><i style="width:${Math.round(r.before.into / r.before.need * 100)}%"></i></div><small style="font-weight:900">Lv ${L.level}</small></div>
       ${unlocks}
       <div class="actions">
@@ -1202,6 +1353,11 @@
     long: { icon: 'pause', title: 'Pauses a bit too long', why: 'About one second is the sweet spot.', tip: 'Count "one" in your head during a pause, then carry on.', game: 'pause' },
     pace: { icon: 'car', title: 'Pace out of the zone', why: 'Too fast is hard to follow; too slow loses energy.', tip: 'Aim for a relaxed conversation speed, and slow right down for your key line.', game: 'racer' },
   };
+  // Content problems come first: delivery tips don't help if the words don't make sense.
+  FIX.random = { icon: 'mic', title: 'Words, not sentences', why: 'Random words can\'t score: your listeners need sentences that mean something.', tip: 'Pick one point and two reasons. Say each as a full sentence: "I think… because…".', game: 'hotseat' };
+  FIX.offtopic = { icon: 'mic', title: 'You drifted off topic', why: 'If the topic changes, your audience loses the thread.', tip: 'Say the topic in your first sentence, and come back to it in your last one.', game: 'hotseat' };
+  FIX.thin = { icon: 'mic', title: 'Add something to say', why: 'Clear speech with little in it is easy to forget.', tip: 'Give one example and one reason. A short story beats a list of facts.', game: 'hotseat' };
+  FIX.offscript = { icon: 'pause', title: 'Read the words on screen', why: 'The reading games follow the script word by word.', tip: 'Read each line as written, then pause at the marks.', game: 'pause' };
   const FIX_BY_GAME = { mines: 'fillers', pause: 'rushed', flight: 'flat', hotseat: 'dead', racer: 'pace' };
   function topIssue(R) {
     const cost = {};
@@ -1220,7 +1376,8 @@
   // Three short steps instead of one long page: how it went, a replay, one fix.
   function showReview(sess, R) {
     const v = R.v;
-    const fix = topIssue(R);
+    const cv = sess.content && sess.content.verdict;
+    const fix = (cv && FIX[cv]) || topIssue(R);
     const best = bestMoment(R);
     const accC = R.accuracy >= 70 ? '#22C55E' : R.accuracy >= 50 ? '#F59E0B' : '#EF4444';
     const verdict = R.accuracy >= 85 ? 'Excellent delivery' : R.accuracy >= 70 ? 'A solid round' : R.accuracy >= 50 ? 'Good effort' : 'Keep going — every rep counts';
@@ -1230,20 +1387,21 @@
       <div class="ga-rv-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
         <b>Speech Review</b><span class="ga-rv-dots"><i class="on"></i><i></i><i></i></span></div>
       <div class="ga-rv-view"><div class="ga-rv-track">
-        <section class="ga-rv-slide">
+        <section class="ga-rv-slide" style="${art('halo', 'rv', { w: 400, h: 300, grain: false })}">
           <div class="ga-rv-ring"><svg viewBox="0 0 120 120"><circle class="bg" cx="60" cy="60" r="52"/><circle class="fg" cx="60" cy="60" r="52" style="stroke:${accC}"/></svg><span><b id="accNum">0%</b><small>accuracy</small></span></div>
           <h2>${esc(verdict)}</h2>
           <div class="ga-rv-chips"><span><b>${v.wpm || '—'}</b><small>words / min</small></span><span><b>${v.fillers.length}</b><small>fillers</small></span><span><b>${pauses}</b><small>power pauses</small></span></div>
+          ${sess.content && A.Judge.EFFECT[sess.content.verdict] ? `<div class="ga-content" style="--c:${A.Judge.EFFECT[sess.content.verdict].color};margin:10px 0 0"><span class="dot"></span><span><b>Content: ${esc(A.Judge.EFFECT[sess.content.verdict].label)}</b><small>${esc(sess.content.note || '')}</small></span></div>` : ''}
           <div class="ga-rv-echo">${echo(R.accuracy >= 70 ? 'happy' : '')}<p>${esc(echoLine)}</p></div>
         </section>
-        <section class="ga-rv-slide">
+        <section class="ga-rv-slide" style="${art('waves', 'rv2', { w: 400, h: 300, grain: false })}">
           <h2>Replay</h2>
           <p class="ga-note">Your round, second by second. Tap a dot to see what happened.</p>
           <canvas class="ga-rv-graph"></canvas>
           <div class="ga-rv-cap"><p class="ga-note">Watch the line…</p></div>
           <button class="ga-link" data-replay>↻ Watch again</button>
         </section>
-        <section class="ga-rv-slide">
+        <section class="ga-rv-slide" style="${art('cutout', 'rv3', { w: 400, h: 300, grain: false })}">
           ${fix ? `<div class="ga-rv-fix"><span class="ic">${icon(fix.icon)}</span><small>YOUR ONE THING TO FIX</small><h2>${esc(fix.title)}</h2><p class="why">${esc(fix.why)}</p><div class="tip"><b>Try this</b><p>${esc(fix.tip)}</p></div></div>`
             : `<div class="ga-rv-fix good"><span class="ic">${icon('crown')}</span><small>NOTHING BIG TO FIX</small><h2>Clean round!</h2><p class="why">Try a harder level or a longer round next time.</p></div>`}
           ${R.moments.length ? `<button class="ga-more" data-more>See every moment (${R.moments.length})</button>
@@ -1447,14 +1605,17 @@
     const c = document.createElement('canvas');
     c.width = 1080; c.height = 1080;
     const g = c.getContext('2d');
-    const grad = g.createLinearGradient(0, 0, 1080, 1080);
-    grad.addColorStop(0, '#2A1650'); grad.addColorStop(1, '#0D0B14');
-    g.fillStyle = grad; g.fillRect(0, 0, 1080, 1080);
-    const glow = g.createRadialGradient(860, 220, 10, 860, 220, 700);
-    glow.addColorStop(0, 'rgba(255,87,14,.5)'); glow.addColorStop(1, 'rgba(255,87,14,0)');
-    g.fillStyle = glow; g.fillRect(0, 0, 1080, 1080);
-    g.fillStyle = '#FFB074'; g.font = '900 52px DM Sans, sans-serif'; g.fillText('UNSCRIPTED ARENA', 90, 160);
-    g.fillStyle = '#fff'; g.font = '900 120px DM Sans, sans-serif'; g.fillText(`Mic Drop #${md.n}`, 90, 330);
+    g.fillStyle = '#141110'; g.fillRect(0, 0, 1080, 1080);
+    // A framed abstract print for each day's prompt (orange, black, cream).
+    if (window.UXArt) {
+      const kinds = window.UXArt.kinds;
+      g.save(); g.beginPath(); g.roundRect(700, 70, 300, 300, 30); g.clip();
+      window.UXArt.paint(g, kinds[md.n % kinds.length], 'md' + md.n, 700, 70, 300, 300, { tone: md.n % 2 ? 'ember' : 'paper' });
+      g.restore();
+      window.UXArt.paint(g, 'waves', 'mdw' + md.n, 0, 860, 1080, 220, { tone: 'clear', quiet: true, grain: false, alpha: 0.3 });
+    }
+    g.fillStyle = '#FFB074'; g.font = '900 46px DM Sans, sans-serif'; g.fillText('UNSCRIPTED ARENA', 90, 150);
+    g.fillStyle = '#fff'; g.font = '900 104px DM Sans, sans-serif'; g.fillText(`Mic Drop #${md.n}`, 90, 320);
     g.font = '140px sans-serif'; g.fillText(md.grid, 90, 560);
     g.fillStyle = '#F6F1EA'; g.font = '800 64px DM Sans, sans-serif'; g.fillText(`Score ${md.score}`, 90, 720);
     g.fillStyle = 'rgba(246,241,234,.6)'; g.font = '700 40px DM Sans, sans-serif'; g.fillText('One prompt. Everyone. Today only.', 90, 800);
@@ -1553,8 +1714,9 @@
         S.account.club = !!r.player.club;
         if (r.player.xp > S.xp) S.xp = r.player.xp;
       }
-      if (r.league) S.league = r.league;
+      if (r.league) { const prev = S.league; S.league = r.league; leagueMood(prev, r.league); }
       if (r.boards) S.boards = r.boards;
+      S.prize = r.prize || null;
       S.lastSync = Date.now();
       save(true);
       openPages.forEach((p) => p.render());
@@ -1580,6 +1742,52 @@
     $('.ga-echo', s.el).style.cssText = 'width:90px;height:105px;margin:0 auto';
     $('[data-go]', s.el).addEventListener('click', () => { s.close(); setTimeout(startWorkout, 240); });
   }
+  /* Speech pack: offline speech-to-text, so the games understand the words (once, ~36 MB). */
+  function speechPackSheet() {
+    const st = A.Asr.state;
+    if (st === 'unsupported' || st === 'none') { toast('Content checks aren\'t available on this phone.'); return; }
+    const s = sheet(`<div style="text-align:center">${echo('happy')}</div>
+      <h2 style="text-align:center">Let Echo understand your words</h2>
+      <p class="ga-note" style="text-align:center">With the speech pack, the games check <b style="color:var(--text)">what</b> you say, not only how you say it. Random words won't score, and staying on topic earns more. It runs offline, and your voice never leaves the phone.</p>
+      <div class="ga-pack"><div class="bar"><i style="width:${st === 'ready' ? 100 : 0}%"></i></div><small data-p>${st === 'ready' ? 'Installed ✓' : st === 'downloading' ? 'Downloading…' : 'About 36 MB, downloaded once. Wi-Fi is best.'}</small></div>
+      ${st === 'ready' ? '<button class="ga-btn ghost" data-remove>Remove it (frees space)</button>' : `<button class="ga-btn" data-get ${st === 'downloading' ? 'disabled' : ''}>Download speech pack</button>`}
+      <button class="ga-link" data-later style="width:100%">${st === 'ready' ? 'Done' : 'Not now'}</button>`);
+    const bar = $('.ga-pack i', s.el), label = $('[data-p]', s.el);
+    const mb = (b) => (b / 1048576).toFixed(0);
+    const get = $('[data-get]', s.el);
+    if (get) get.addEventListener('click', () => {
+      get.disabled = true; get.textContent = 'Downloading…';
+      A.haptic('click');
+      A.Asr.download((m) => {
+        if (m.state === 'downloading') { bar.style.width = Math.min(99, m.got / m.total * 100).toFixed(1) + '%'; label.textContent = `${mb(m.got)} / ${mb(m.total)} MB`; }
+        else if (m.state === 'unpacking') { bar.style.width = '99%'; label.textContent = 'Unpacking…'; }
+        else if (m.state === 'ready') { bar.style.width = '100%'; label.textContent = 'Installed ✓'; A.sfx.levelUp(); A.haptic('success'); toast('Speech pack ready. Echo now understands your words!'); setTimeout(() => s.close(), 900); renderAll(); }
+        else if (m.state === 'error') { label.textContent = m.error === 'space' ? 'Not enough free space on the phone.' : 'Couldn\'t download it. Check the internet and try again.'; get.disabled = false; get.textContent = 'Try again'; }
+      });
+    });
+    const rm = $('[data-remove]', s.el);
+    if (rm) rm.addEventListener('click', () => { A.Asr.remove(); toast('Speech pack removed.'); s.close(); renderAll(); });
+    $('[data-later]', s.el).addEventListener('click', () => s.close());
+  }
+
+  /** Prize week: how rounds are checked, in plain words. */
+  function prizeSheet() {
+    const cap = S.prize && S.prize.dayCap ? S.prize.dayCap : 0;
+    const s = sheet(`<div style="text-align:center">${icon('crown', '#FBBF24', 'ga-prize-crown')}</div>
+      <h2 style="text-align:center">Prize week rules</h2>
+      <p class="ga-note" style="text-align:center">The club is giving prizes this week, so the league only counts rounds that are clearly you, speaking for real.</p>
+      <div class="ga-rules">
+        <div><b>🎙️ Speech pack on</b><small>Echo checks that your words are real sentences, on the topic or the script.</small></div>
+        <div><b>📷 Camera on, face in view</b><small>The front camera checks that your lips move with your voice. Recordings and AI voices don't count. No photos or video are taken; it all stays on your phone.</small></div>
+        <div><b>💡 Good light</b><small>Hold the phone in front of you so your face and mouth are easy to see.</small></div>
+        ${cap ? `<div><b>⏱️ ${cap} league XP a day at most</b><small>Steady practice beats one long binge.</small></div>` : ''}
+        <div><b>🏆 Top speakers play live</b><small>Before prizes are given, the club may ask the top speakers to play one round in front of the team.</small></div>
+      </div>
+      <p class="ga-note" style="font-size:12.5px;text-align:center">Rounds that don't count still give you XP and keep your streak.</p>
+      <button class="ga-btn" data-ok>Got it</button>`);
+    $('[data-ok]', s.el).addEventListener('click', () => s.close());
+  }
+
   function avatarSheet() {
     const s = sheet(`<h2>Pick your avatar</h2><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0">${AVATARS.map((a) => `<button class="ga-avatar" style="width:100%;height:auto;aspect-ratio:1;font-size:34px" data-av="${a}">${a}</button>`).join('')}</div>`);
     s.el.addEventListener('click', (e) => { const b = e.target.closest('[data-av]'); if (!b) return; S.profile.avatar = b.dataset.av; save(); A.haptic('click'); s.close(); renderAll(); scheduleSync(); });
@@ -1633,6 +1841,8 @@
       case 'signout': S.account = null; S.league = null; save(true); renderAll(); toast('Signed out. Your progress stays on this phone.'); break;
       case 'avatar': avatarSheet(); break;
       case 'cards': cardsSheet(); break;
+      case 'speechpack': speechPackSheet(); break;
+      case 'prizehow': prizeSheet(); break;
       case 'join-club': location.href = '/'; break;
       default: break;
     }
@@ -1669,10 +1879,18 @@
     ensureQuests();
     renderHome();
     renderTop();
-    A.send('bar', { color: 'rgb(13, 11, 20)' });
+    A.send('bar', { color: 'rgb(14, 12, 11)' });
     A.send('ready');
     await A.loadDevice();
     applyPrefs();
+    // Speech pack (content checks): offer it once to people who don't have it yet.
+    // Not awaited: an older app never answers, and nothing below should wait for that.
+    A.Asr.status().then(() => {
+      if (A.Asr.state === 'missing' && !S.asrAsked) {
+        S.asrAsked = Date.now(); save();
+        setTimeout(() => { if (!inGame() && !document.querySelector('.ga-sheet-wrap, .ga-cine')) speechPackSheet(); }, 2200);
+      }
+    });
     if (pendingToasts.length) setTimeout(() => toast(pendingToasts.shift()), 800);
     if (S.account && Date.now() - S.lastSync > 5 * 60000) setTimeout(syncNow, 1500);
     const q = new URLSearchParams(location.search);

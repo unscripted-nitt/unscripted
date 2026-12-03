@@ -122,6 +122,10 @@ html.ux-app:not(.ux-at-home) .ux-bar-mark { opacity: 0; transform: translateY(-4
 .ux-row + .ux-row { border-top: 1px solid var(--border); }
 .ux-row:active { background: var(--surface3); }
 .ux-row .ux-ic { color: var(--text-mid); }
+.ux-row-ic { width: 22px; height: 22px; display: grid; place-items: center; color: var(--text-mid); flex-shrink: 0; font-size: 15px; }
+.ux-row-ic svg { width: 20px; height: 20px; }
+.ux-row > span:not(.ux-row-ic):not(.ux-badge) { flex: 1; }
+.ux-row-badge { position: static; margin-left: auto; }
 .ux-row.ux-danger, .ux-row.ux-danger .ux-ic { color: #F05A4F; }
 
 /* Pull to refresh */
@@ -285,6 +289,19 @@ html.ux-ready #section-progress > .section-sub { display: none !important; }
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
 }
 .ux-hero::after { content: ''; position: absolute; right: -60px; bottom: -80px; width: 220px; height: 220px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.07); }
+.ux-hero.ux-arty { background: linear-gradient(160deg, #221812, #120E0C 75%); }
+.ux-hero.ux-arty::before {
+  content: ''; position: absolute; inset: 0; background: var(--art) right bottom / cover no-repeat; opacity: 0.75; pointer-events: none;
+  -webkit-mask: linear-gradient(100deg, transparent 18%, #000 70%); mask: linear-gradient(100deg, transparent 18%, #000 70%);
+}
+.ux-hero.ux-arty::after { display: none; }
+.ux-hero > * { position: relative; }
+.ux-profile { position: relative; }
+.ux-profile::before {
+  content: ''; position: absolute; inset: -6px -4px 6px 40%; background: var(--art) right center / cover no-repeat; opacity: 0.55; pointer-events: none; border-radius: 14px;
+  -webkit-mask: linear-gradient(90deg, transparent, #000 60%); mask: linear-gradient(90deg, transparent, #000 60%);
+}
+.ux-profile > * { position: relative; }
 .ux-hero-top { display: flex; align-items: center; gap: 12px; }
 .ux-hero-avatar { width: 46px !important; height: 46px !important; font-size: 1rem !important; box-shadow: 0 0 0 2px rgba(255,255,255,0.15); }
 .ux-hero-hello small { display: block; font-size: 13px; color: rgba(243, 238, 232, 0.7); font-weight: 600; }

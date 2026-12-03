@@ -45,7 +45,9 @@
       };
       const words = [];
       for (let i = 0; i < 3; i++) words.push(pickWord(words.map((w) => w.word)));
-      const S = { i: 0, forged: [], xp: 0, tries: 0, over: false, strike: 0, glow: null, t0: performance.now(), listen: false, rms: 0 };
+      const S = { i: 0, forged: [], xp: 0, tries: 0, over: false, strike: 0, glow: null, t0: performance.now(), listen: false, rms: 0, verified: 0 };
+      // With the speech pack (offline speech-to-text), the quiz path checks the spoken sentence too.
+      const pack = () => !!(A.inApp && A.Asr && A.Asr.state === 'ready');
       const parts = new A.Particles(160);
       api.hud.hideTimer();
       api.hud.score('0/3', 'FORGED');
@@ -58,7 +60,9 @@
         .gf-in{position:relative;width:100%;height:100%;transition:transform .7s cubic-bezier(.2,.9,.3,1.2);transform-style:preserve-3d}.gf-card.flip .gf-in{transform:rotateY(180deg)}
         .gf-face{position:absolute;inset:0;border-radius:24px;backface-visibility:hidden;-webkit-backface-visibility:hidden;display:flex;flex-direction:column;padding:18px;overflow:hidden}
         .gf-back{background:repeating-linear-gradient(45deg,#2A2238 0 12px,#231C30 12px 24px);border:2px solid #4C3F66;align-items:center;justify-content:center;font-size:64px;font-weight:900;color:#5B4C78}
-        .gf-front{transform:rotateY(180deg);background:linear-gradient(165deg,var(--rc),#140F1D 70%);border:2px solid var(--rc);box-shadow:0 0 40px color-mix(in srgb,var(--rc) 45%,transparent)}
+        .gf-front{transform:rotateY(180deg);background:var(--art,none) center top/100% 56% no-repeat,linear-gradient(180deg,#141110 50%,color-mix(in srgb,var(--rc) 30%,#141110));border:2px solid var(--rc);box-shadow:0 0 40px color-mix(in srgb,var(--rc) 45%,transparent)}
+        .gf-front::after{content:'';position:absolute;left:0;right:0;top:40%;height:18%;background:linear-gradient(transparent,#141110);pointer-events:none}.gf-front>span{position:relative;z-index:1}
+        .gf-front .rar{align-self:flex-start;background:rgba(14,12,11,.72);padding:4px 8px;border-radius:8px;color:var(--rc)}
         .gf-front .rar{font-size:11px;font-weight:900;letter-spacing:.18em;opacity:.9}.gf-front .wd{font-size:34px;font-weight:900;margin:auto 0 6px;letter-spacing:-.01em}
         .gf-front .mn{font-weight:700;font-size:15px;line-height:1.4;color:rgba(255,255,255,.88)}.gf-front .ex{margin-top:10px;font-size:13.5px;font-style:italic;color:rgba(255,255,255,.6);font-weight:600}
         .gf-front.forged::after{content:'FORGED';position:absolute;top:44%;left:50%;transform:translate(-50%,-50%) rotate(-14deg);border:4px solid #FDE68A;color:#FDE68A;font-size:30px;font-weight:900;padding:4px 14px;border-radius:12px;letter-spacing:.12em;animation:gaPop .45s cubic-bezier(.2,.9,.3,1.4) both;background:rgba(0,0,0,.35)}
@@ -70,12 +74,20 @@
         .gf-opts{width:100%;display:flex;flex-direction:column;gap:8px;margin-top:auto}.gf-opts .ga-btn{text-transform:none;letter-spacing:0;font-size:14.5px;min-height:50px;text-align:left;justify-content:flex-start;line-height:1.25;padding:8px 14px}`;
       api.root.appendChild(style);
 
+      // Every word is its own abstract print (orange, black, cream), toned by rarity.
+      function cardArt(w) {
+        if (!window.UXArt) return '';
+        const kinds = window.UXArt.kinds;
+        const tone = { c: 'paper', r: 'ink', e: 'ember', l: 'ink' }[w.rarity] || 'ink';
+        return '--art:' + window.UXArt.url(kinds[window.UXArt.hash(w.word) % kinds.length], w.word, { w: 300, h: 230, tone }).replace(/"/g, "'");
+      }
+
       function showWord() {
         const w = words[S.i];
         const rc = A.RARITY[w.rarity];
         S.tries = 0;
         box.innerHTML = `<div class="gf-card"><div class="gf-in"><div class="gf-face gf-back">?</div>
-          <div class="gf-face gf-front ${w.rarity}" style="--rc:${rc.color}"><span class="rar">${rc.name.toUpperCase()} · ${A.esc(A.WORD_SETS[w.set])}</span><span class="wd">${A.esc(w.word)}</span><span class="mn">${A.esc(w.meaning)}</span><span class="ex">"${A.esc(w.example)}"</span></div></div></div>
+          <div class="gf-face gf-front ${w.rarity}" style="--rc:${rc.color};${cardArt(w)}"><span class="rar">${rc.name.toUpperCase()} · ${A.esc(A.WORD_SETS[w.set])}</span><span class="wd">${A.esc(w.word)}</span><span class="mn">${A.esc(w.meaning)}</span><span class="ex">"${A.esc(w.example)}"</span></div></div></div>
           <div class="gf-ask"></div><div class="gf-said"></div><div class="gf-act" style="width:100%;display:flex;flex-direction:column;align-items:center;flex:1"></div>`;
         setTimeout(() => { const c = box.querySelector('.gf-card'); if (c) c.classList.add('flip'); api.sfx.whoosh(); api.haptic('click'); if (w.rarity === 'l' || w.rarity === 'e') { api.sfx.levelUp(); api.hud.float(rc.name + '!', rc.color, 30); } }, 350);
         setTimeout(() => (speech ? askSpeech(w) : askQuiz(w)), 1050);
@@ -102,11 +114,13 @@
             const best = texts.map((t) => ({ t, ...usesWord(t, w.word) })).sort((a, b) => (b.hit - a.hit) || (b.words - a.words))[0];
             if (m.error && !m.final) { box.querySelector('.gf-said').textContent = m.error === 'nomatch' ? 'I didn\'t catch that. Try again!' : 'Speech isn\'t available right now.'; if (m.error === 'unavailable') { askQuiz(w); } return; }
             box.querySelector('.gf-said').textContent = '"' + (best.t || '') + '"';
-            if (best.hit && best.words >= 4) forge(w, 1);
+            // A real sentence that uses the word (not the word plus a few random ones).
+            const sense = A.Judge ? A.Judge.sentence(best.t, w.word) : { ok: true };
+            if (best.hit && best.words >= 4 && sense.ok) forge(w, 1, true);
             else {
               S.tries++;
               api.sfx.miss(); api.haptic('heavy');
-              box.querySelector('.gf-ask').innerHTML = best.hit ? 'Nice! Make it a <b>full sentence</b> (4+ words).' : `I didn't hear <b style="color:#FDE68A">"${A.esc(w.word)}"</b>. Try again!`;
+              box.querySelector('.gf-ask').innerHTML = !best.hit ? `I didn't hear <b style="color:#FDE68A">"${A.esc(w.word)}"</b>. Try again!` : best.words < 4 ? 'Nice! Make it a <b>full sentence</b> (4+ words).' : 'That didn\'t sound like a sentence. Try <b>"I… because…"</b>';
               if (S.tries >= 3) box.querySelector('[data-skip]').textContent = 'Skip this word';
             }
           }
@@ -139,9 +153,10 @@
           front.querySelector('.ex').style.visibility = 'visible';
           if (b.dataset.m === w.meaning) {
             b.classList.add('green'); api.sfx.good(); api.haptic('click');
+            if (pack()) { askPack(w); return; }
             box.querySelector('.gf-ask').innerHTML = `Correct! Now say a sentence with <b style="color:#FDE68A">"${A.esc(w.word)}"</b> out loud.`;
             act.innerHTML = `<button class="ga-btn gold" data-done style="margin-top:auto">I said it ✓</button>`;
-            act.querySelector('[data-done]').addEventListener('click', () => forge(w, 0.6));
+            act.querySelector('[data-done]').addEventListener('click', () => forge(w, 0.6, false));
           } else {
             b.style.setProperty('--c', '#7F1D1D'); api.sfx.miss(); api.haptic('heavy'); api.hud.shake();
             box.querySelector('.gf-ask').textContent = 'Not quite — read the meaning, it\'ll stick next time.';
@@ -150,7 +165,81 @@
           }
         });
       }
-      function forge(w, mult) {
+      /* Speech pack: say the sentence, Echo listens (on the phone) and checks it. */
+      function askPack(w) {
+        box.querySelector('.gf-ask').innerHTML = `Correct! Tap the mic and use <b style="color:#FDE68A">"${A.esc(w.word)}"</b> in a sentence`;
+        const act = box.querySelector('.gf-act');
+        act.innerHTML = `<button class="gf-mic" aria-label="Speak">${A.icon('mic')}</button><button class="ga-link" data-skip style="margin-top:8px">Skip this word</button>`;
+        const mic = act.querySelector('.gf-mic');
+        mic.addEventListener('click', () => (S.listen ? packStop() : packListen(w, mic)));
+        act.querySelector('[data-skip]').addEventListener('click', () => { packCancel(); next(false); });
+      }
+      async function packListen(w, mic) {
+        S.listen = true; S.packWord = w; mic.classList.add('on');
+        const said = box.querySelector('.gf-said');
+        said.textContent = 'Listening… tap again when you\'re done';
+        api.haptic('click');
+        const ok = (A.Voice.on || await A.Voice.start()) && await A.Asr.start(null);
+        if (!S.listen || S.over) { if (ok) A.Asr.cancel(); return; }
+        if (!ok) {
+          S.listen = false; mic.classList.remove('on');
+          said.textContent = 'The mic didn\'t start.';
+          const act = box.querySelector('.gf-act');
+          act.innerHTML = `<button class="ga-btn gold" data-done style="margin-top:auto">I said it ✓</button>`;
+          act.querySelector('[data-done]').addEventListener('click', () => forge(w, 0.6, false));
+          return;
+        }
+        S.heardAt = performance.now(); S.packAt = performance.now();
+        S.packOff = A.Asr.onUpdate(() => {
+          const t = A.Asr.heard().map((x) => x.w).filter((x) => x !== '[unk]').join(' ');
+          if (t) { said.textContent = '"' + t + '"'; S.heardAt = performance.now(); }
+        });
+        S.levelOff = A.Voice.onFrame((L) => mic.style.setProperty('--r', A.clamp(L.level || 0, 0, 1).toFixed(2)));
+        // Stops by itself a moment after the words stop (or after 15 s).
+        S.packTimer = setInterval(() => {
+          const now = performance.now();
+          if (now - S.packAt > 15000 || (A.Asr.heard().length >= 4 && now - S.heardAt > 1700)) packStop();
+        }, 300);
+      }
+      function packQuiet() {
+        clearInterval(S.packTimer);
+        if (S.packOff) { S.packOff(); S.packOff = null; }
+        if (S.levelOff) { S.levelOff(); S.levelOff = null; }
+        const mic = box.querySelector('.gf-mic');
+        if (mic) { mic.classList.remove('on'); mic.style.setProperty('--r', 0); }
+      }
+      function packCancel() {
+        if (!S.listen) return;
+        S.listen = false; packQuiet();
+        A.Asr.cancel(); A.Voice.stop();
+      }
+      async function packStop() {
+        if (!S.listen) return;
+        S.listen = false; packQuiet();
+        const said = box.querySelector('.gf-said');
+        if (said) said.textContent = 'Checking…';
+        const r = await A.Asr.stop();
+        A.Voice.stop();
+        if (S.over) return;
+        const w = S.packWord;
+        const text = (r.words || []).map((x) => x.w).filter((x) => x && x !== '[unk]').join(' ');
+        const u = usesWord(text, w.word);
+        const sense = A.Judge ? A.Judge.sentence(text, w.word) : { ok: true };
+        if (said) said.textContent = text ? '"' + text + '"' : '';
+        if (u.hit && u.words >= 4 && sense.ok) { forge(w, 1, true); return; }
+        if (!u.hit && sense.ok && u.words >= 5) {
+          // A real sentence, but the speech pack didn't catch the word itself (it may not know it).
+          forge(w, 0.6, true);
+          api.hud.float('Forged at 60%: say the word clearly for full XP', '#FDE68A', 40);
+          return;
+        }
+        S.tries++;
+        api.sfx.miss(); api.haptic('heavy');
+        box.querySelector('.gf-ask').innerHTML = !text ? 'I didn\'t hear anything. Tap the mic and try again!' : u.words < 4 ? 'Nice! Make it a <b>full sentence</b> (4+ words).' : 'That didn\'t sound like a sentence. Try <b>"I… because…"</b>';
+      }
+
+      function forge(w, mult, verified) {
+        if (verified) S.verified++;
         S.strike = 1.2;
         S.glow = A.RARITY[w.rarity].color;
         const xp = Math.round(A.RARITY[w.rarity].xp * mult);
@@ -200,7 +289,7 @@
       function finish() {
         if (S.over) return;
         S.over = true;
-        stopListen();
+        stopListen(); packCancel();
         const n = S.forged.length;
         const rare = S.forged.some((w) => w.rarity !== 'c');
         const rarest = S.forged.reduce((b, w) => ('crel'.indexOf(w.rarity) > 'crel'.indexOf(b) ? w.rarity : b), 'c');
@@ -210,10 +299,11 @@
           metrics: [{ label: 'words forged', value: `${n}/3` }, { label: 'rarest', value: n ? A.RARITY[rarest].name : '—' }, { label: 'collection', value: `${Object.keys(A.state().cards).length}/${A.WORDS.length}` }],
           skills: { vocabulary: n / 3 },
           title: 'Word Forge',
+          fv: n && S.verified >= n ? 1 : 0, // every forged word was said out loud and checked
         });
       }
       const stage = api.stage({ update, draw });
-      return { start() { stage.start(); showWord(); }, stop() { stopListen(); stage.stop(); box.remove(); style.remove(); } };
+      return { start() { stage.start(); showWord(); }, stop() { stopListen(); packCancel(); stage.stop(); box.remove(); style.remove(); } };
     },
   };
 })();

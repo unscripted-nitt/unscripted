@@ -29,11 +29,11 @@ final class ShellUpdater {
 
     /** Files that are kept up to date. They must exist in assets/app as well. */
     static final String[] FILES = {
-            "index.html", "app.css", "app.js", "auth.js", "dash.css", "dash.js", "feat.css", "feat.js", "tools.js",
+            "index.html", "app.css", "app.js", "art.js", "intro.js", "auth.js", "dash.css", "dash.js", "feat.css", "feat.js", "tools.js",
             "img/hero.webp", "img/mark.png", "img/wordmark.png",
             // Unscripted Arena (speaking games).
             "arena/index.html", "arena/arena.css", "arena/engine.js", "arena/analyzer.js", "arena/voice-worklet.js",
-            "arena/content.js", "arena/cine.js", "arena/previews.js", "arena/arena.js", "arena/g-audience.js", "arena/g-flight.js", "arena/g-pause.js",
+            "arena/content.js", "arena/judge.js", "arena/cine.js", "arena/previews.js", "arena/arena.js", "arena/g-audience.js", "arena/g-flight.js", "arena/g-pause.js",
             "arena/g-mines.js", "arena/g-racer.js", "arena/g-hotseat.js", "arena/g-forge.js",
     };
 

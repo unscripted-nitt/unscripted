@@ -21,21 +21,28 @@ import android.util.Size;
 import androidx.annotation.NonNull;
 
 import com.google.mlkit.common.MlKitException;
+import android.graphics.PointF;
+
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.face.Face;
+import com.google.mlkit.vision.face.FaceContour;
 import com.google.mlkit.vision.face.FaceDetection;
 import com.google.mlkit.vision.face.FaceDetector;
 import com.google.mlkit.vision.face.FaceDetectorOptions;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * Which way the player is facing, for the Arena's Living Audience.
+ * Which way the player is facing, for the Arena's Living Audience, and (in prize
+ * weeks) how open their mouth is, so the game can check that the lips move with
+ * the voice (a recording or an AI voice played from another device doesn't).
  *
  * Uses the front camera at a small size and its lowest frame rate, checks about
- * five frames a second with ML Kit (on the phone, nothing is saved or sent), and
- * stops completely when the round ends. No preview is shown and no photos are taken.
+ * five frames a second (about nine with the mouth check) with ML Kit, on the phone:
+ * nothing is saved or sent, and it stops completely when the round ends. No
+ * preview is shown and no photos are taken.
  *
  * Threading: camera callbacks run on a background thread; everything that touches
  * the detector, the reader or the listener runs on the main thread, so stopping
@@ -44,7 +51,8 @@ import java.util.List;
 final class ArenaFace {
 
     interface Listener {
-        void onFace(boolean present, float yaw, float pitch, float smile);
+        /** mouth: inner-lip gap as a share of the face's height (0 = closed), or -1 if not measured. */
+        void onFace(boolean present, float yaw, float pitch, float smile, float mouth);
         /** "downloading" while Google Play services fetches the face model (keeps trying). */
         void onStatus(String status);
         /** The camera or the face model can't be used; the game carries on voice-only. */
@@ -52,10 +60,12 @@ final class ArenaFace {
     }
 
     private static final long CHECK_EVERY_MS = 190;
+    private static final long CHECK_MOUTH_EVERY_MS = 110;
     private static final long GIVE_UP_DOWNLOAD_MS = 60_000;
 
     private final Context context;
     private final Listener listener;
+    private final boolean mouth;
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread thread;
     private volatile CameraDevice device;
@@ -69,17 +79,23 @@ final class ArenaFace {
     private int failures = 0;              // main thread only
     private long downloadingSince = 0;     // main thread only
 
-    ArenaFace(Context context, Listener listener) {
+    ArenaFace(Context context, Listener listener, boolean mouth) {
         this.context = context.getApplicationContext();
         this.listener = listener;
+        this.mouth = mouth;
     }
 
     private static FaceDetector newDetector() {
+        return newDetector(false);
+    }
+
+    /** contours: also find the lip outlines (one face only; a little slower). */
+    private static FaceDetector newDetector(boolean contours) {
         return FaceDetection.getClient(new FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
-                .setContourMode(FaceDetectorOptions.CONTOUR_MODE_NONE)
+                .setContourMode(contours ? FaceDetectorOptions.CONTOUR_MODE_ALL : FaceDetectorOptions.CONTOUR_MODE_NONE)
                 .setMinFaceSize(0.15f)
                 .build());
     }
@@ -120,7 +136,7 @@ final class ArenaFace {
             Size size = smallSize(chars);
             final Range<Integer> fps = lowestFps(chars);
 
-            detector = newDetector();
+            detector = newDetector(mouth);
             thread = new HandlerThread("arena-camera");
             thread.start();
             final Handler handler = new Handler(thread.getLooper());
@@ -199,7 +215,7 @@ final class ArenaFace {
         if (img == null) return;
         long now = System.currentTimeMillis();
         if (!running || now < nextAt) { img.close(); return; }
-        nextAt = now + CHECK_EVERY_MS;
+        nextAt = now + (mouth ? CHECK_MOUTH_EVERY_MS : CHECK_EVERY_MS);
         final Image frame = img;
         if (!main.post(() -> process(frame))) frame.close();
     }
@@ -252,13 +268,46 @@ final class ArenaFace {
         failures = 0;
         if (downloadingSince != 0) { downloadingSince = 0; listener.onStatus("ready"); }
         if (faces == null || faces.isEmpty()) {
-            listener.onFace(false, 0f, 0f, 0f);
+            listener.onFace(false, 0f, 0f, 0f, -1f);
             return;
         }
         Face best = faces.get(0);
         for (Face f : faces) if (f.getBoundingBox().width() > best.getBoundingBox().width()) best = f;
         Float smileP = best.getSmilingProbability();
-        listener.onFace(true, best.getHeadEulerAngleY(), best.getHeadEulerAngleX(), smileP == null ? 0f : smileP);
+        listener.onFace(true, best.getHeadEulerAngleY(), best.getHeadEulerAngleX(), smileP == null ? 0f : smileP,
+                mouth ? mouthOpen(best) : -1f);
+    }
+
+    /**
+     * How far apart the inner lips are, as a share of the face's height
+     * (about 0 closed, 0.03-0.12 while talking). -1 if the lips weren't found.
+     */
+    static float mouthOpen(Face face) {
+        try {
+            FaceContour top = face.getContour(FaceContour.UPPER_LIP_BOTTOM);
+            FaceContour bottom = face.getContour(FaceContour.LOWER_LIP_TOP);
+            if (top == null || bottom == null) return -1f;
+            float a = middleY(top.getPoints());
+            float b = middleY(bottom.getPoints());
+            float h = face.getBoundingBox().height();
+            if (Float.isNaN(a) || Float.isNaN(b) || h <= 0) return -1f;
+            float gap = (b - a) / h;
+            return Math.max(0f, Math.min(0.5f, gap));
+        } catch (Exception e) {
+            return -1f;
+        }
+    }
+
+    /** Average height of the middle third of a lip outline (the centre of the mouth). */
+    private static float middleY(List<PointF> pts) {
+        if (pts == null || pts.isEmpty()) return Float.NaN;
+        List<PointF> s = new ArrayList<>(pts);
+        Collections.sort(s, (p, q) -> Float.compare(p.x, q.x));
+        int n = s.size();
+        int from = n / 3, to = Math.max(from + 1, n - n / 3);
+        float sum = 0;
+        for (int i = from; i < to; i++) sum += s.get(i).y;
+        return sum / (to - from);
     }
 
     /** Releases the camera at once (call on the main thread). Safe to call more than once. */

@@ -235,66 +235,157 @@
     return groups.filter((g) => g.items.length);
   }
 
+  /*
+   * The More sheet, organised by what people come for. The website's sidebar
+   * items are matched by their section id (so its labels and icons are kept);
+   * anything new on the website that isn't listed here still shows, under
+   * "Other". Items that are already on the bottom bar are left out.
+   */
+  const MORE_LAYOUT = {
+    member: {
+      groups: [
+        ['Practice & progress', ['x:arena', 'analysis', 'achievements', 'x:month', 'points']],
+        ['Club life', ['attendance', 'x:scan', 'gallery', 'mentorship', 'x:kudos', 'mindblown']],
+        ['Updates & your say', ['notifications', 'feedback', 'voting']],
+      ],
+      rows: ['s:settings', 'x:settings', 'x:intro', 'a:theme', 'x:testpush', 'a:home', 's:admin', 'a:logout'],
+    },
+    admin: {
+      groups: [
+        ['Members & points', ['matrix', 'x:prize', 'attendance', 'x:checkin', 'excel', 'guests']],
+        ['Meetings', ['x:timer', 'x:meettimes', 'voting', 'documentation', 'pathways']],
+        ['Public site', ['gallery', 'videos', 'notifications']],
+      ],
+      rows: ['adminsafety', 's:mydash', 'x:settings', 'x:intro', 'a:theme', 'x:testpush', 'a:home', 'a:logout'],
+    },
+  };
+
+  // Abstract art (orange, black, cream). art.js loads with feat.js; try again shortly if it isn't in yet.
+  function withArt(fn, tries = 20) {
+    if (window.UXArt) { fn(window.UXArt); return; }
+    if (tries > 0) setTimeout(() => withArt(fn, tries - 1), 150);
+  }
+  const isLight = () => document.documentElement.getAttribute('data-theme') === 'light';
+  function paintHeroArt(hero) {
+    withArt((A) => {
+      const seed = 'hero:' + (location.pathname + (myName() || '')).length;
+      hero.style.setProperty('--art', A.url('arches', seed, { w: 360, h: 240, tone: 'clear', quiet: true }));
+      hero.classList.add('ux-arty');
+    });
+  }
+
+  function moreKey(item) {
+    const oc = item.getAttribute('onclick') || '';
+    const sec = (oc.match(/showSection\('([^']+)'\)/) || [])[1];
+    if (sec) return sec;
+    if (/openSettingsModal/.test(oc)) return 's:settings';
+    const label = cleanLabel(item).toLowerCase();
+    const href = item.getAttribute('href') || '';
+    if (/admin/.test(href) || /admin portal/.test(label)) return 's:admin';
+    if (/dashboard\.html/.test(href) || /my dashboard/.test(label)) return 's:mydash';
+    return 'site:' + label;
+  }
+
   function openMore() {
     const body = $('.ux-sheet-body', sheet);
     const avatar = (CONFIG.avatar && $(CONFIG.avatar)) || $('.ux-guest-avatar');
     const level = text($('#statLevel'));
     const sub = KIND === 'member' && level && level !== '-' ? `${CONFIG.role} · ${level}` : CONFIG.role;
-    const groups = menuGroups();
     const active = currentSection();
-    let n = 0;
-    const tiles = [];
+    const onBar = new Set(CONFIG.tabs.map((t) => t[0]));
+    const layout = MORE_LAYOUT[KIND];
+
+    // Everything the sheet could show, keyed.
+    const entries = new Map();
+    const order = [];
+    const siteGroups = menuGroups();
+    siteGroups.forEach((g) => g.items.forEach((item) => {
+      const key = moreKey(item);
+      if (onBar.has(key) || entries.has(key)) return;
+      const icon = $('.dash-nav-icon', item);
+      const badge = $('.notif-badge', item);
+      const badgeOn = badge && badge.style.display !== 'none' && text(badge);
+      entries.set(key, { label: cleanLabel(item), icon: icon ? icon.innerHTML : '', badge: badgeOn ? text(badge) : '', on: key === active, site: item, group: g.label });
+      order.push(key);
+    }));
+    (window.__uxMoreExtras || []).forEach((x, i) => {
+      if (x.when && !x.when()) return;
+      const key = 'x:' + (x.key || x.label.toLowerCase());
+      if (entries.has(key)) return;
+      entries.set(key, { label: x.label, icon: x.icon || '', badge: x.badge ? x.badge() : '', extra: i, group: x.group || 'More' });
+      order.push(key);
+    });
+    entries.set('a:theme', { label: 'Switch light / dark', icon: svg('theme'), act: 'theme' });
+    entries.set('a:home', { label: 'Club home', icon: svg('globe'), act: 'home' });
+    entries.set('a:logout', { label: KIND === 'guest' ? 'Exit guest session' : 'Log out', icon: svg('logout'), act: 'logout', danger: true });
+
+    const used = new Set();
+    const take = (keys) => keys.filter((k) => entries.has(k) && !used.has(k)).map((k) => { used.add(k); return k; });
+    let groups;
+    let rows;
+    if (layout) {
+      groups = layout.groups.map(([label, keys]) => [label, take(keys)]);
+      rows = take(layout.rows);
+      // Website items this layout doesn't know yet, so nothing goes missing.
+      const rest = take(order);
+      if (rest.length) groups.push(['Other', rest]);
+    } else {
+      // Guests: the website's own groups, then app extras.
+      const by = new Map();
+      order.forEach((k) => { const g = entries.get(k).group || ''; if (!by.has(g)) by.set(g, []); by.get(g).push(k); });
+      groups = [...by.entries()].map(([label, keys]) => [label, take(keys)]);
+      rows = take(['a:theme', 'a:home', 'a:logout']);
+    }
+
+    const tile = (k) => {
+      const e = entries.get(k);
+      return `<button class="ux-tile ${e.on ? 'on' : ''}" type="button" data-key="${esc(k)}">
+        <span class="ux-tile-ic">${e.icon}${e.badge ? `<span class="ux-badge">${esc(e.badge)}</span>` : ''}</span>
+        <span class="ux-tile-lbl">${esc(e.label)}</span></button>`;
+    };
+    const row = (k) => {
+      const e = entries.get(k);
+      const ic = e.act ? e.icon : `<span class="ux-row-ic">${e.icon}</span>`;
+      return `<button class="ux-row ${e.danger ? 'ux-danger' : ''}" type="button" data-key="${esc(k)}">${ic}<span>${esc(e.label)}</span>${e.badge ? `<span class="ux-badge ux-row-badge">${esc(e.badge)}</span>` : ''}</button>`;
+    };
     body.innerHTML = `
       <div class="ux-profile">
         <span class="dash-avatar ux-profile-avatar">${avatar ? avatar.innerHTML : esc(initials(myName()))}</span>
         <div><b>${esc(myName() || 'Welcome')}</b><small>${esc(sub)}</small></div>
       </div>
-      ${groups.map((g) => `
-        ${g.label ? `<h4 class="ux-group">${esc(g.label)}</h4>` : ''}
-        <div class="ux-grid">${g.items.map((item) => {
-          const idx = n++;
-          tiles.push(item);
-          const id = ((item.getAttribute('onclick') || '').match(/showSection\('([^']+)'\)/) || [])[1];
-          const icon = $('.dash-nav-icon', item);
-          const badge = $('.notif-badge', item);
-          const badgeOn = badge && badge.style.display !== 'none' && text(badge);
-          return `<button class="ux-tile ${id && id === active ? 'on' : ''}" type="button" data-tile="${idx}">
-            <span class="ux-tile-ic">${icon ? icon.innerHTML : ''}${badgeOn ? `<span class="ux-badge">${esc(text(badge))}</span>` : ''}</span>
-            <span class="ux-tile-lbl">${esc(cleanLabel(item))}</span></button>`;
-        }).join('')}</div>`).join('')}
-      ${extrasHtml()}
-      <h4 class="ux-group">App</h4>
-      <div class="ux-list">
-        <button class="ux-row" type="button" data-act="home">${svg('globe')}<span>Club home</span></button>
-        <button class="ux-row" type="button" data-act="theme">${svg('theme')}<span>Switch light / dark</span></button>
-        <button class="ux-row ux-danger" type="button" data-act="logout">${svg('logout')}<span>${KIND === 'guest' ? 'Exit guest session' : 'Log out'}</span></button>
-      </div>`;
+      ${groups.filter(([, keys]) => keys.length).map(([label, keys]) => `
+        ${label ? `<h4 class="ux-group">${esc(label)}</h4>` : ''}
+        <div class="ux-grid">${keys.map(tile).join('')}</div>`).join('')}
+      <h4 class="ux-group">Settings &amp; more</h4>
+      <div class="ux-list">${rows.map(row).join('')}</div>`;
+    withArt((A) => { const pr = $('.ux-profile', body); if (pr) pr.style.setProperty('--art', A.url('waves', 3, { w: 360, h: 90, tone: 'clear', grain: false, quiet: true })); });
+
     body.onclick = (e) => {
-      const tile = e.target.closest('[data-tile]');
-      const act = e.target.closest('[data-act]');
-      const extra = e.target.closest('[data-extra]');
-      if (extra) {
-        const item = (window.__uxMoreExtras || [])[Number(extra.dataset.extra)];
+      const btn = e.target.closest('[data-key]');
+      if (!btn) return;
+      const item = entries.get(btn.dataset.key);
+      if (!item) return;
+      if (item.extra != null) {
+        const x = (window.__uxMoreExtras || [])[item.extra];
         closeMore(true);
-        if (item && typeof item.onClick === 'function') setTimeout(() => item.onClick(), 220);
+        if (x && typeof x.onClick === 'function') setTimeout(() => x.onClick(), 220);
         return;
       }
-      if (tile) {
-        const item = tiles[Number(tile.dataset.tile)];
+      if (item.site) {
         // Turn this history entry into the section's entry, then open it.
         closeMore(false);
         suppressNextPush = true;
         replaceState('section');
-        setTimeout(() => item.click(), 0);
-      } else if (act) {
-        const a = act.dataset.act;
-        if (a === 'home') { closeMore(false); location.href = '/index.html'; }
-        if (a === 'theme') { const t = $('#themeToggleBtn'); if (t) t.click(); }
-        if (a === 'logout') {
-          closeMore(true);
-          const fn = window[CONFIG.logout];
-          if (typeof fn === 'function') fn();
-        }
+        setTimeout(() => item.site.click(), 0);
+        return;
+      }
+      const a = item.act;
+      if (a === 'home') { closeMore(false); location.href = '/index.html'; }
+      if (a === 'theme') { const t = $('#themeToggleBtn'); if (t) t.click(); }
+      if (a === 'logout') {
+        closeMore(true);
+        const fn = window[CONFIG.logout];
+        if (typeof fn === 'function') fn();
       }
     };
     sheet.hidden = false;
@@ -302,16 +393,6 @@
     $('.ux-sheet', sheet).style.transform = '';
     $('.ux-sheet', sheet).scrollTop = 0;
     pushState('more');
-  }
-
-  // Extra tiles added by feat.js (Android-only features).
-  function extrasHtml() {
-    const list = (window.__uxMoreExtras || []).map((x, i) => ({ ...x, i })).filter((x) => !x.when || x.when());
-    if (!list.length) return '';
-    const groups = {};
-    list.forEach((x) => { (groups[x.group || 'Features'] = groups[x.group || 'Features'] || []).push(x); });
-    return Object.entries(groups).map(([g, items]) => `<h4 class="ux-group">${esc(g)}</h4><div class="ux-grid">${items.map((x) =>
-      `<button class="ux-tile" type="button" data-extra="${x.i}"><span class="ux-tile-ic">${x.icon || ''}${x.badge && x.badge() ? `<span class="ux-badge">${esc(x.badge())}</span>` : ''}</span><span class="ux-tile-lbl">${esc(x.label)}</span></button>`).join('')}</div>`).join('');
   }
 
   function closeMore(viaHistory) {
@@ -475,6 +556,7 @@
     if (!sec) return;
     const hero = document.createElement('div');
     hero.className = 'ux-hero';
+    paintHeroArt(hero);
     hero.innerHTML = `
       <div class="ux-hero-top">
         <span class="dash-avatar ux-hero-avatar"></span>
@@ -682,7 +764,7 @@
     post({ type: 'dashReady', kind: KIND });
     window.__uxDash = { kind: KIND, goSection, currentSection, openMore, myName, initials, pushState, back };
     ['/app/feat.css'].forEach((href) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); });
-    ['/app/feat.js', '/app/tools.js'].forEach((src) => { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.head.appendChild(sc); });
+    ['/app/art.js', '/app/intro.js', '/app/feat.js', '/app/tools.js'].forEach((src) => { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.head.appendChild(sc); });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

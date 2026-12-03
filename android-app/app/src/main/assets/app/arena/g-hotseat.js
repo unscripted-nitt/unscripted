@@ -21,6 +21,7 @@
       const dur = blank ? 60000 : RED;
       const prep = blank ? 0 : micdrop ? 8000 : o.diff >= 2 ? 6000 : 10000;
       const topic = o.topic || A.pick(A.TOPICS, api.rng);
+      if (api.setTopic) api.setTopic(topic);
       const S = {
         phase: blank ? 'reveal' : micdrop ? 'reveal' : 'spin', p0: performance.now(), spin: 0, spinV: 0, t: 0, startT: 0, speakT0: 0,
         cards: [], landed: false, landShown: false, redShown: false, fog: 0, over: false, lv: 0, lights: 0, moments: [], early: false,
