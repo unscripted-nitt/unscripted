@@ -1372,9 +1372,9 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             case "trustSign": {
                 final String round = msg.optString("round", "{}");
-                final ArenaTrust.Snapshot snap = ArenaTrust.get(this).end(); // the round ends now
+                final ArenaTrust.Snapshot ended = ArenaTrust.get(this).end(); // the round ends now
                 trustIo.execute(() -> {
-                    JSONObject r = ArenaTrust.get(this).sign(round, snap);
+                    JSONObject r = ArenaTrust.get(this).sign(round, ended);
                     try { r.put("replyTo", id); } catch (Exception ignored) { /* never */ }
                     main.post(() -> { try { reply.postMessage(r.toString()); } catch (Exception ignored) { /* page gone */ } });
                 });
