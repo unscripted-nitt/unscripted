@@ -484,6 +484,7 @@
         const tg = o.target || {};
         api.end({
           score: Math.round(avg * 10 + S.handled * 100 + (S.peak >= 95 ? 50 : 0)), stars, win, attention: avg,
+          s2: heckler ? (win ? 2 + Math.min(1.5, S.handled * 0.4) : Math.min(1, avg / 82)) : A.cstar(avg, [55, 70, 82]),
           goalMet: tg.attention ? avg >= tg.attention : true,
           scoreLabel: `YOU HELD ${avg}% OF THE ROOM`,
           metrics: [{ label: 'room held', value: avg + '%' }, heckler ? { label: 'heckles handled', value: `${S.handled}/3` } : { label: 'peak', value: Math.round(S.peak) + '%' }, eyePct != null ? { label: 'eye contact', value: eyePct + '%' } : { label: 'fillers', value: (v.fillers || []).length }],

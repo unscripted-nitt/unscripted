@@ -150,7 +150,8 @@ Everything except notifications works without this.
 
 A game section on the app's home screen (the purple **Unscripted Arena** card,
 and a banner on the member home). Anyone can play without signing in. Files:
-`app/src/main/assets/app/arena/` plus `ArenaFace.java`, `ArenaSpeech.java` and `ArenaAsr.java`.
+`app/src/main/assets/app/arena/` plus `ArenaFace.java`, `ArenaSpeech.java`,
+`ArenaAsr.java` and `ArenaTrust.java`.
 
 - **Seven games**, all driven by your voice and analysed on the phone (nothing
   is recorded or uploaded): Living Audience, Voice Flight, Pause Rhythm,
@@ -158,30 +159,107 @@ and a banner on the member home). Anyone can play without signing in. Files:
 - **Journey** (3 chapters, 4 bosses), **Daily Workout**, **Daily Mic Drop**
   (same prompt for everyone, shareable result grid), **Speech Review** after
   each round, XP and levels, streaks with freezes, daily quests and badges.
-- **Works offline.** Only signing up and the weekly leagues need the internet.
+- **Works offline.** Only signing up, the weekly leagues and the contest list
+  need the internet. Rounds played offline are checked when the phone is next
+  online.
 - **Light on battery:** graphics are capped at 30 fps, simpler on low-memory
-  phones or in battery saver; the camera (optional, Living Audience only)
-  runs at its lowest frame rate and stops when the round ends.
+  phones or in battery saver; the front camera (for the contest's lip check
+  and the Living Audience) runs at its lowest frame rate and stops when the
+  round ends.
 - **Sign-up** is email + a 6-digit code. It saves progress and joins the
   weekly leagues (Bronze → Diamond, top 7 move up every Monday). Club members
   (anyone with a website login) get a ⭐.
-- **Content checks** (`judge.js`, `ArenaAsr.java`): with the optional speech
-  pack (Vosk, about 36 MB, downloaded once in the app from alphacephei.com),
-  the phone turns speech into words offline and the games check them. Random
-  words earn no stars, off-topic talk earns less, the reading games only
-  move on for the words on screen, and Word Forge checks the spoken sentence.
-- **Prize weeks** (fair play for cash prizes): an admin turns them on in the
-  admin dashboard → More → **Arena prize check**. League points then only come
-  from rounds where the front camera sees the player's lips move with the
-  voice (`A.Live` in `engine.js`, lip outlines from ML Kit) and the speech pack
-  finds real sentences, up to a daily cap. The same page lists the week's top
-  speakers with their numbers (rounds that didn't count and why, chatbot-style
-  phrases, looking away while speaking, impossible timing) so admins can
-  verify or disqualify. The server also checks timing for everyone: rounds
-  can't overlap, at most 40 an hour, XP must fit the round's length. These
-  checks stop recordings, AI voices and random words, but the app is open
-  source, so a determined programmer could fake what it reports: watch the
-  top speakers play one round live before giving prizes.
+- **Speech checker (required):** `judge.js`, `ArenaAsr.java`. The speech
+  pack (Vosk, about 36 MB, downloaded once in the app from alphacephei.com)
+  turns speech into words offline and the games check them. Random words earn
+  no stars, off-topic talk earns less, the reading games only move on for the
+  words on screen, and Word Forge checks the spoken sentence. The Arena asks
+  for the download the first time it opens and the games wait until it's
+  installed. Phones on an older APK, which can't run it, can still play; their
+  rounds just don't count for the contest.
+- **Finer XP:** every game reports exact stars (for example 2.37, not 2), and
+  XP also depends on the content score, minutes spoken and fillers, so
+  players rarely end up on the same number. Word Forge has 212 words.
+- **The contest:** every round can count, from the day someone installs the
+  app. See **The contest (fair play)** below.
+- **Find speakers (Season 2):** signed-in players can search members by name
+  (Leagues → Find speakers) and tap any league or leaderboard row to open
+  that speaker's profile: level, league and rank, streak, rounds, minutes
+  spoken, the skills radar, best scores, badges and rarest words. Emails,
+  recordings and rounds are never shown; profiles use a random public id.
+  Anyone can hide themselves: You → **Show me in member search**. Server side
+  this is `arenaPeople` in `functions/arena.js` (deploy functions once).
+
+### The contest (fair play)
+
+There's no prize round or time window: every round a signed-up player plays
+on this version of the app can count for the contest, wherever and whenever
+they play, online or offline. Every round always earns XP and levels; the
+checks below only decide whether it **counts for the contest** ("qualifies").
+
+**What makes a round count.** All of these, checked again on the club's server
+(`functions/contest.js`, `functions/attest.js`); the phone only previews it:
+
+1. **Signed by the official app on a real phone.** On first open the app makes
+   a key inside the phone's secure chip (`ArenaTrust.java`, Android Keystore).
+   Google's certificate for that key proves it's a genuine phone with a locked
+   bootloader running the official copy of the app (its signing certificate
+   must match the one an admin set; see below; setting it also removes anyone
+   whose phone key came from another copy from the contest list). Each result is signed with that
+   key together with what the phone measured during the round: seconds of
+   voice, words heard, face frames and lip movements, and the phone's own
+   clocks, and the account that was signed in. Editing a result breaks the
+   signature, a result can't be sent twice, and it counts only for that
+   account. Signing works offline; the round is checked when the phone syncs.
+2. **Speech checker on,** with real voice and enough real words (not random
+   words or off-script reading).
+3. **Front camera on,** face in view, lips moving with the voice. Players
+   choose once; without the camera they still play, the rounds just don't
+   count (they're told once, and can turn it on in You → Settings).
+4. **Honest timing:** the round's length matches the phone's own timer, the
+   clock wasn't changed, rounds don't overlap, and no debugger, root tools or
+   emulator were found.
+5. **Played on this version.** Rounds from before the update carry no
+   signature, so they count for levels only.
+
+**Points reward skill, not hours.** For each of the 7 games: the player's best
+counted score divided by the score the top 10% of players reach in that game
+at the same difficulty, capped at 1.3, times 1,000. Plus form: 2,000 × the
+average of their last 20 counted rounds, each scored the same way. Points have
+one decimal, so ties are rare. Until a game has 5 players with counted rounds,
+a built-in "very good round" score is mixed in.
+Playing more doesn't add points; playing better does.
+
+**What players see.** A contest card in the Arena with the club's message,
+their rank and the top 20; a line on every results screen saying whether the
+round counts and why not; and the rules sheet, which also says winners must be
+on the NIT Trichy campus and that anyone interested in club inductions should
+use their correct full name.
+
+**Admin pages** (admin dashboard → More):
+
+- **Arena contest:** the message shown on every phone (default "Trial contest
+  going on"; put the prize and dates here), **Show the contest in the Arena**,
+  set the official app (see the update steps), the standings with red flags,
+  and players' feedback (sent from You → Send feedback to the club).
+- **Arena players:** every player, searchable. Tap one for the full picture:
+  minutes spent in the Arena per day, rounds per day, days played, hours of the
+  day and weekdays they play, which games, every round (time, game, level,
+  score, XP, and whether it counted and why not), their phone keys, their
+  feedback, and red flags. From there: **Hide from the public lists** (keeps
+  club members off the XP leaderboard and the contest list, so others get a
+  chance), **Disqualify from the contest**, and **Video check done** with a
+  note.
+- **Red flags** are hints, never automatic bans: very perfect runs, sudden
+  jumps, the same score again and again, impossible timing, many rounds that
+  didn't count, several accounts on one phone, near-identical names. An admin
+  decides.
+
+**Before paying anyone:** video-call each winner, watch them play one round
+live, check their name and that they're on campus, then press **Video check
+done**. This is the last line of defence: a determined expert with a rooted
+phone that hides root, or a leaked hardware key, could still fake rounds, and
+the live check is what catches that.
 
 ### Setting up Arena sign-up (one time)
 
@@ -205,10 +283,12 @@ The games work without this; only "Save progress · sign up" and leagues need it
    To change the password later, set ARENA_MAIL_PASS again and deploy.
 4. `firebase.json` must say `"runtime": "nodejs22"`.
 
-No database rule changes are needed: the Arena's collections (`arena…`) can
-only be read and written by these functions. Prize check uses two more
-functions in `functions/arena.js` (`arenaPrizeReport`, `arenaPrizeMark`); they
-only answer admins (role `admin` or `core` in `users/{uid}`, as in the rules).
+No database rule changes or indexes are needed: the Arena's collections
+(`arena…`) can only be read and written by these functions. The contest uses
+`functions/attest.js` and `functions/contest.js` (copy them next to
+`arena.js`) and adds two functions: `arenaAdmin` (the admin pages; it only
+answers admins, role `admin` or `core` in `users/{uid}`, as in the rules) and
+`arenaFeedback`.
 
 ## The app's own screens
 
@@ -234,6 +314,25 @@ events, speeches, members and photos appear without rebuilding the app.
 - **Editing the screens:** change the files in `assets/app/` and push. GitHub
   builds a new APK. Text like the About section and the stats (50+ members
   and so on) is in `index.html`.
+
+### The art and Echo
+
+The pictures across the app (dashboard and Arena cards, page tops, stories,
+share images, the intro film) are paintings in `app/src/main/assets/app/img/art/`:
+cubist stained-glass portraits, palette-knife figures, a sunset sea, flowers
+and geometric abstracts, each as `<name>-tall|wide|stall|swide.webp`, listed
+in `img/art/index.js`. `art.js` picks one for each place. These files come
+with the APK and are left out of the over-the-air update on purpose (it
+would mean 3.6 MB of downloads), so phones on an older APK keep the older
+drawn art until they install the new one. Echo, the mascot, is the simple
+drawn microphone (`echo()` in `arena/arena.js` and in `intro.js`).
+
+The intro film (`intro.js`, played once after install and from More → Watch
+Echo's intro) has one continuous piece of music made on the phone with WebAudio,
+at 80 beats a minute; each scene change lands on a beat.
+
+To change the paintings, replace the WebP files (keep the names) and
+rebuild, or add new ones and list them in `img/art/index.js`.
 
 ## Updating (it's automatic)
 
@@ -262,9 +361,10 @@ How the automatic updates work:
 - **Requirements:** both rely on this repository staying **public**. If it's
   made private, the app keeps working with what it has, but stops updating.
 - **New screen files:** the screens update only the files listed in
-  `ShellUpdater.java` (`index.html`, `app.css`, `app.js`, `auth.js` and the
-  three images). A brand-new image or script needs an app update, or you can
-  link to it by its full web address.
+  `ShellUpdater.java` (the app's own screens, the dashboard layer and the
+  Arena's scripts). The paintings in `img/art/` and any brand-new file need
+  an app update, or you can link to a file by its full web address. Java
+  changes (like `ArenaTrust.java`) always need the new APK.
 
 ## Common changes
 

@@ -252,6 +252,7 @@
         api.end({
           content: A.Judge ? A.Judge.reading(S.checked, S.onScript) : null,
           score: Math.round(zone * 8 + S.segsDone * 30 + S.pitsOk * 50), stars, zone, goalMet: tg.zone ? zone >= tg.zone && S.timed >= 15000 : true,
+          s2: S.timed < 15000 ? Math.min(1, A.cstar(zone, [55, 70, 82])) : A.cstar(zone, [55, 70, 82]),
           metrics: [{ label: 'in the zone', value: zone + '%' }, { label: 'average pace', value: (v.wpm || Math.round(S.shown)) + ' wpm' }, { label: 'pit stops', value: `${S.pitsOk}/${S.pits}` }],
           skills: { pace: zone / 100, pauses: S.pits ? S.pitsOk / S.pits : 0.5 },
           moments: S.moments.slice(0, 4),

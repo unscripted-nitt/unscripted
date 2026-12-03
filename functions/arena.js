@@ -12,6 +12,9 @@
  *   arenaPrizeReport — club admins: this week's top players with their
  *                 fair-play numbers (Prize check in the admin dashboard)
  *   arenaPrizeMark   — club admins: prize week on/off, verify or disqualify
+ *   arenaPeople — signed-in players: search members by name and see their
+ *                 safe stats (level, league, streak, skills, badges, words);
+ *                 never their email or rounds. Anyone can hide themselves.
  *
  * Prize weeks: when an admin turns them on, league XP only comes from rounds
  * that pass the fair-play checks the app runs on the phone (camera sees the
@@ -33,6 +36,7 @@
  *   arenaRounds/{week_pid}   a player's rounds that week, with fair-play numbers
  *   arenaConfig/prize        prize week on/off (set by admins)
  *   arenaPrize/{week}        admins' verify / disqualify marks for that week
+ *   arenaPub/{pub}           public id -> player (so profiles never show the email hash)
  *
  * Email is sent from the club's Gmail with an app password, stored as two
  * secrets in Google Secret Manager (never in the code):
@@ -45,6 +49,8 @@ const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const crypto = require("crypto");
+const ATTEST = require("./attest");
+const CONTEST = require("./contest");
 
 const MAIL_USER = defineSecret("ARENA_MAIL_USER");
 const MAIL_PASS = defineSecret("ARENA_MAIL_PASS");
@@ -63,11 +69,37 @@ const MAX_ROUNDS_HOUR = 40; // a round takes at least a minute with its screens
 const PRIZE_DAY_CAP = 800; // league XP a day in prize weeks (admins can change it)
 const LOG_MAX = 500; // rounds kept per player per week for Prize check
 const DAY_MS = 864e5;
+const MODES = ["free", "journey", "workout", "micdrop", "drill", "boss"];
+const MAX_KEYS = 6; // contest signing keys kept per player (phones, reinstalls)
 const IST_MS = 5.5 * 3600e3;
 
 /* ───────────────────────── small helpers ───────────────────────── */
 
 const sha = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
+const SKILL_KEYS = ["fluency", "pace", "pauses", "variety", "projection", "presence", "vocabulary", "impromptu"];
+/** Lowercase name prefixes (2-12 letters of each word) for searching by name. */
+function nameKeys(name) {
+  const words = String(name || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").split(" ").filter(Boolean);
+  const keys = new Set();
+  for (const w of words.slice(0, 5)) for (let n = 2; n <= Math.min(12, w.length); n++) keys.add(w.slice(0, n));
+  return [...keys];
+}
+const newPub = () => crypto.randomBytes(9).toString("base64url");
+/** The safe stats a player's app sends for their public profile, checked and clamped. */
+function cleanCard(c, old) {
+  if (!c || typeof c !== "object") return old || null;
+  const out = {
+    streak: clampInt(c.streak, 0, 3650), bestStreak: clampInt(c.bestStreak, 0, 3650),
+    rounds: clampInt(c.rounds, 0, 1e6), mins: clampInt(c.mins, 0, 1e6), words: clampInt(c.words, 0, 1000),
+    badges: (Array.isArray(c.badges) ? c.badges : []).filter((b) => typeof b === "string" && /^[a-z0-9_-]{1,24}$/.test(b)).slice(0, 60),
+    rare: (Array.isArray(c.rare) ? c.rare : []).filter((w) => typeof w === "string" && /^[a-z][a-z' -]{0,23}$/i.test(w)).slice(0, 8),
+    fav: GAMES.includes(c.fav) ? c.fav : "",
+    skills: {}, best: {},
+  };
+  for (const k of SKILL_KEYS) if (c.skills && c.skills[k] != null) out.skills[k] = clampInt(c.skills[k], 400, 2400);
+  for (const g of GAMES) if (c.best && c.best[g] != null) out.best[g] = clampInt(c.best[g], 0, 100000);
+  return out;
+}
 const emailId = (email) => sha("arena:" + email).slice(0, 32);
 const codeHash = (id, code) => sha(`arena-code:${id}:${code}`);
 const dayNum = (ms) => Math.floor((ms + IST_MS) / DAY_MS);
@@ -122,7 +154,7 @@ function clientIp(raw) {
 }
 
 function publicPlayer(id, p) {
-  return { id, name: p.name || "", avatar: p.avatar || "🙂", club: !!p.club, xp: p.xp || 0, level: levelFromXp(p.xp || 0), tier: p.tier || 0, streak: p.streak || 0 };
+  return { id, pub: p.pub || "", name: p.name || "", avatar: p.avatar || "🙂", club: !!p.club, xp: p.xp || 0, level: levelFromXp(p.xp || 0), tier: p.tier || 0, streak: p.streak || 0, hidden: !!p.hidden };
 }
 
 async function isClubEmail(email) {
@@ -250,18 +282,21 @@ exports.arenaVerify = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => 
     if (s.exists) {
       const p = s.data();
       const upd = { club, lastSeen: now };
-      if (name) upd.name = name;
+      if (name) { upd.name = name; upd.keys = nameKeys(name); }
       if (d.avatar && AVATARS.includes(d.avatar)) upd.avatar = avatar;
+      if (!p.pub) { upd.pub = newPub(); upd.keys = nameKeys(upd.name || p.name); tx.set(db().doc(`arenaPub/${upd.pub}`), { pid: id }); }
       tx.update(pref, upd);
       return { ...p, ...upd };
     }
+    const pub = newPub();
     const p = {
       email, name: name || "Speaker", avatar, club,
       xp: clampInt(guest.xp, 0, MAX_GUEST_XP), streak: clampInt(guest.streak, 0, 3650), rounds: 0,
       tier: 0, week: "", group: "", weekXp: 0, day: "", dayXp: 0, rids: [], lastResult: "",
-      createdAt: now, lastSeen: now,
+      createdAt: now, lastSeen: now, pub, keys: nameKeys(name || "Speaker"),
     };
     tx.set(pref, p);
+    tx.set(db().doc(`arenaPub/${pub}`), { pid: id });
     return p;
   });
 
@@ -358,6 +393,59 @@ function zonesFor(size) {
   return { up: Math.max(3, Math.round(size * 0.24)), down: Math.max(1, Math.round(size * 0.17)) };
 }
 
+/* ───────────────────────── contest settings (admin) ───────────────────────── */
+const CONTEST_DEFAULT = { title: "Trial contest going on", body: "", on: true };
+let cfgMem = { at: 0, contest: CONTEST_DEFAULT, app: { sigs: [] } };
+async function contestSettings(fresh) {
+  if (!fresh && Date.now() - cfgMem.at < 60e3) return cfgMem;
+  const [c, a] = await Promise.all([db().doc("arenaConfig/contest").get(), db().doc("arenaConfig/app").get()]);
+  cfgMem = {
+    at: Date.now(),
+    contest: c.exists ? { title: String(c.data().title || ""), body: String(c.data().body || ""), on: c.data().on !== false } : CONTEST_DEFAULT,
+    app: { sigs: a.exists && Array.isArray(a.data().sigs) ? a.data().sigs.filter((x) => /^[0-9a-f]{64}$/.test(x)) : [] },
+  };
+  return cfgMem;
+}
+/** What a registered key is worth now (the official app signature can be set later). */
+function keyStatus(k, pinned) {
+  if (!k) return null;
+  if (!k.okc) return { ok: false, trusted: false, why: k.why || "parse" };
+  if (pinned && pinned.length && !(k.sigs || []).some((x) => pinned.includes(x))) return { ok: false, trusted: false, why: "signature" };
+  return { ok: true, trusted: !!k.tr, why: k.tr ? "" : "unlocked" };
+}
+const hexId = (v, n = 24) => (typeof v === "string" && /^[0-9a-f]{8,64}$/.test(v) ? v.slice(0, n) : "");
+
+/** Contest standings for everyone (recomputed at most every 10 minutes). */
+let boardMem = { at: 0, data: null };
+async function contestStandings(force = false) {
+  const now = Date.now();
+  if (!force && boardMem.data && now - boardMem.at < 3 * 60e3) return boardMem.data;
+  const ref = db().doc("arenaBoards/contest");
+  if (!force) {
+    const s = await ref.get();
+    if (s.exists && now - (s.data().at || 0) < 10 * 60e3) { boardMem = { at: now, data: s.data() }; return s.data(); }
+  }
+  const [qs, cfg] = await Promise.all([db().collection("arenaPlayers").where("cq", ">", 0).get(), contestSettings()]);
+  const players = [];
+  qs.forEach((doc) => {
+    const p = doc.data();
+    if (p.hideBoard || p.dq) return;
+    // Only players with a trusted key from the official app (this also drops rounds a changed
+    // app got counted before an admin set the official signature).
+    if (trustLabel(p, cfg.app.sigs) !== "trusted") return;
+    players.push({ pid: doc.id, name: p.name, avatar: p.avatar, club: p.club, pub: p.pub, cb: p.cb, cr: p.cr, cq: p.cq });
+  });
+  const { rows, refs } = CONTEST.contestBoard(players);
+  const data = {
+    at: now, total: rows.length, refs,
+    list: rows.slice(0, 50).map((r) => ({ p: r.pid, n: r.name, a: r.avatar, c: r.club, u: r.pub, s: r.pts, g: r.games })),
+    ranks: Object.fromEntries(rows.map((r) => [r.pid, [r.rank, r.pts, r.games]])),
+  };
+  await ref.set(data).catch((e) => console.error("contest board", e && e.message));
+  boardMem = { at: now, data };
+  return data;
+}
+
 exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
   const d = req.data || {};
   const token = typeof d.token === "string" ? d.token : "";
@@ -373,6 +461,26 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
   const logRef = db().doc(`arenaRounds/${week}_${pid}`);
   const prof = d.profile || {};
   const prize = await prizeConfig();
+  const cfg = await contestSettings();
+
+  // Contest key: the phone sends its attestation chain until the server has it for this account.
+  let reg = null;
+  const tr = d.trust;
+  if (tr && typeof tr === "object" && Array.isArray(tr.chain) && /^[0-9a-f]{20}$/.test(String(tr.kid || ""))) {
+    const vr = await ATTEST.verifyChain(tr.chain.slice(0, 10), {});
+    let okc = !!vr.ok, why = vr.why || "";
+    if (vr.kid && vr.kid !== tr.kid) { okc = false; why = "kid"; }
+    if (okc && tr.chal && vr.challenge && vr.challenge !== String(tr.chal)) { okc = false; why = "challenge"; }
+    reg = {
+      kid: tr.kid,
+      rec: {
+        spki: vr.spki || "", okc, tr: okc && !!vr.trusted, why: okc && !vr.trusted ? "unlocked" : why,
+        lvl: vr.level == null ? -1 : vr.level, lk: vr.locked == null ? null : !!vr.locked, bt: vr.boot == null ? -1 : vr.boot,
+        sigs: (vr.sigs || []).slice(0, 4), pkg: String(vr.pkg || "").slice(0, 60), patch: vr.patch || 0, os: vr.os || 0, cr: vr.created || 0,
+        dev: hexId(tr.dev), model: String(tr.model || "").slice(0, 40), sdk: clampInt(tr.sdk, 0, 99), at: now,
+      },
+    };
+  }
 
   const res = await db().runTransaction(async (tx) => {
     const [ps, ls] = await Promise.all([tx.get(pref), tx.get(logRef)]);
@@ -402,6 +510,29 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
     //    rounds that pass the fair-play checks.
     const seen = new Set(p.rids || []);
     const fresh = [];
+    // contest state
+    const dk = { ...(p.dk || {}) };
+    if (reg) {
+      dk[reg.kid] = reg.rec;
+      const ks = Object.entries(dk).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+      for (const [k] of ks.slice(MAX_KEYS)) delete dk[k];
+    }
+    const ctrs = { ...(p.ctrs || {}) };
+    const clks = { ...(p.clks || {}) };
+    const devSet = new Set(Array.isArray(p.devs) ? p.devs : []);
+    if (reg && reg.rec.dev) devSet.add(reg.rec.dev);
+    const cb = { ...(p.cb || {}) };
+    const cr = Array.isArray(p.cr) ? p.cr.slice(-30) : [];
+    let cq = p.cq || 0;
+    const days = { ...(p.days || {}) };
+    const hours = Array.isArray(p.hours) && p.hours.length === 24 ? p.hours.slice() : new Array(24).fill(0);
+    const wdays = Array.isArray(p.wdays) && p.wdays.length === 7 ? p.wdays.slice() : new Array(7).fill(0);
+    const gmix = { ...(p.gmix || {}) };
+    const nq = { ...(p.nq || {}) };
+    let aiN = p.aiN || 0;
+    let ver = p.ver || "";
+    const qual = {};
+    const logDocs = [];
     let dayXp = p.day === today ? (p.dayXp || 0) : 0;
     let lday = p.lday === today ? (p.ldayXp || 0) : 0;
     let gained = 0;
@@ -443,6 +574,56 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
       }
       leagueGain += ladd;
       logs.push(logLine(r, add, ladd, flag, f));
+
+      // ── contest: signed by this phone's key, and does it qualify? ──
+      let sig = "none", pl = null, rc = r;
+      const kidR = r.sg && typeof r.sg.k === "string" ? r.sg.k : "";
+      const keyRec = kidR ? dk[kidR] : null;
+      if (r.sg) {
+        const v = ATTEST.verifyRound(r.sg, keyRec ? { ...keyRec, kid: kidR } : null);
+        if (v.ok && v.payload.r.rid === r.rid) { sig = "ok"; pl = v.payload; rc = v.payload.r; } else sig = keyRec ? "bad" : "none";
+      }
+      const j = CONTEST.judgeRound(rc, pl, keyStatus(keyRec, cfg.app.sigs), sig, { ctr: kidR && ctrs[kidR] != null ? ctrs[kidR] : null, clk: kidR ? clks[kidR] : null }, now);
+      // A signed round belongs to the account that was signed in when it was played, so one
+      // phone's round can't be counted for a second account as well.
+      if (sig === "ok" && String(rc.acct || "") !== pid) { j.q = false; j.why.unshift("acct"); }
+      if (flag === "overlap" || flag === "rate") { j.q = false; j.why.push(flag); }
+      if (sig === "ok") {
+        ctrs[kidR] = Math.max(Number(ctrs[kidR]) || 0, Number(pl.ctr) || 0);
+        clks[kidR] = { boot: Number(pl.boot) || 0, t1: Number(pl.t1) || 0, up1: Number(pl.up1) || 0 };
+        if (hexId(pl.dev)) devSet.add(hexId(pl.dev));
+        if (typeof pl.app === "string") ver = pl.app.slice(0, 20);
+      }
+      const dkey = dayKey(at), ist = new Date(at + IST_MS);
+      const dd = Array.isArray(days[dkey]) ? days[dkey].slice() : [0, 0, 0];
+      dd[0]++; dd[1] += secs; if (j.q) dd[2]++;
+      days[dkey] = dd;
+      hours[ist.getUTCHours()]++;
+      wdays[ist.getUTCDay()]++;
+      gmix[r.game] = (gmix[r.game] || 0) + 1;
+      if (j.q) {
+        const bk = `${rc.game}:${CONTEST.bucket(rc)}`;
+        const sc = clampInt(rc.score, 0, 100000);
+        if (!(cb[bk] >= sc)) cb[bk] = sc;
+        cr.push([rc.game, CONTEST.bucket(rc), sc, at]);
+        cq++;
+      } else for (const w of j.why) nq[w] = (nq[w] || 0) + 1;
+      if (j.notes.includes("ai")) aiN++;
+      qual[r.rid] = { q: j.q, why: j.why.slice(0, 3) };
+      const ev = pl && pl.ev ? pl.ev : {};
+      const env = pl && pl.env ? pl.env : {};
+      logDocs.push({ id: r.rid, data: {
+        at, game: r.game, mode: word(String(rc.mode || "free"), MODES) || "free", diff: clampInt(rc.diff, 0, 3), boss: typeof rc.boss === "string" ? rc.boss.slice(0, 12) : "",
+        node: typeof rc.node === "string" ? rc.node.slice(0, 12) : "", secs, psecs: j.secs, speakSec: clampInt(rc.speakSec, 0, 3600),
+        stars: clampInt(rc.stars, 0, 3), s2: num(rc.s2, 0, 4), score: clampInt(rc.score, 0, 100000), xp: add, fillers: clampInt(rc.fillers, 0, 999),
+        cv: word(rc.cv, CV), cs: num(rc.cs, -1, 100, 0), lv: word(rc.lv, LV), ls: num(rc.ls, -1, 1), fc: num(rc.fc, -1, 1), lk: num(rc.lk, -1, 1),
+        cam: rc.cam ? 1 : 0, asr: rc.asr ? 1 : 0, ai: clampInt(rc.ai, 0, 99), fv: clampInt(rc.fv, 0, 9),
+        q: j.q, why: j.why.slice(0, 8), notes: j.notes.slice(0, 6), sig, kid: kidR.slice(0, 20), flag,
+        ctr: pl ? clampInt(pl.ctr, 0, 1e9) : 0, dev: pl ? hexId(pl.dev) : "",
+        ev: { as: num(ev.as, 0, 9999, 1), vs: num(ev.vs, 0, 9999, 1), w: clampInt(ev.w, 0, 99999), ff: clampInt(ev.ff, 0, 99999), fs: clampInt(ev.fs, 0, 99999), mm: clampInt(ev.mm, 0, 99999), mr: num(ev.mr, -1, 1, 3) },
+        env: { adb: env.adb ? 1 : 0, devopt: env.devopt ? 1 : 0, dbg: env.dbg ? 1 : 0, su: env.su ? 1 : 0, tk: env.tk ? 1 : 0, emu: env.emu ? 1 : 0 },
+        t0: pl ? Number(pl.t0) || 0 : 0, t1: pl ? Number(pl.t1) || 0 : 0, app: pl && typeof pl.app === "string" ? pl.app.slice(0, 20) : "",
+      } });
       if (r.mode === "micdrop" && (r.micdrop === today || r.micdrop === yesterday) && flag !== "overlap" && flag !== "rate") {
         const score = clampInt(r.score, 0, 1000);
         if (!micdrop || score > micdrop.s) micdrop = { day: r.micdrop, s: score, g: cleanGrid(r.grid) };
@@ -452,6 +633,8 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
 
     const name = cleanName(prof.name) || p.name || "Speaker";
     const avatar = prof.avatar && AVATARS.includes(prof.avatar) ? prof.avatar : (p.avatar || "🙂");
+    // Public id for profiles and search (never the email hash).
+    const pub = p.pub || newPub();
     const xp = (p.xp || 0) + gained;
     const level = levelFromXp(xp);
 
@@ -470,32 +653,47 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
 
     // ---- writes (all reads are done) ----
     if (ptr) tx.set(ptr.ref, ptr.data);
-    if (group && (leagueGain > 0 || name !== p.name || avatar !== p.avatar || ptr)) {
-      tx.set(db().doc(`arenaGroups/${group}`), { week, tier, m: { [pid]: { n: name, a: avatar, x: weekXp, l: level, c: !!p.club } } }, { merge: true });
+    if (!p.pub) tx.set(db().doc(`arenaPub/${pub}`), { pid });
+    if (group && (leagueGain > 0 || name !== p.name || avatar !== p.avatar || ptr || !p.pub)) {
+      tx.set(db().doc(`arenaGroups/${group}`), { week, tier, m: { [pid]: { n: name, a: avatar, x: weekXp, l: level, c: !!p.club, u: pub } } }, { merge: true });
     }
+    for (const ld of logDocs) tx.set(db().doc(`arenaLog/${pid}/r/${ld.id}`), ld.data);
     if (logs.length) {
       const old = ls.exists && Array.isArray(ls.data().list) ? ls.data().list : [];
       tx.set(logRef, { pid, week, list: [...old, ...logs].slice(-LOG_MAX), updatedAt: now });
     }
+    // time spent in the Arena per day (the app sends today's and recent days' totals)
+    const use = { ...(p.use || {}) };
+    if (d.use && typeof d.use === "object") {
+      for (const [k, v] of Object.entries(d.use).slice(0, 40)) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || !Array.isArray(v)) continue;
+        const old = Array.isArray(use[k]) ? use[k] : [0, 0];
+        use[k] = [Math.max(old[0] || 0, clampInt(v[0], 0, 86400)), Math.max(old[1] || 0, clampInt(v[1], 0, 999))];
+      }
+    }
+    const trimDays = (m, n) => Object.fromEntries(Object.entries(m).sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, n));
     const upd = {
+      dk, ctrs, clks, devs: [...devSet].slice(-10), cb, cr: cr.slice(-30), cq, days: trimDays(days, 150), hours, wdays, gmix, nq, aiN, ver,
+      use: trimDays(use, 150),
       name, avatar, xp, tier, group, weekXp, lastResult, resultWeek,
       week: group ? week : "",
       day: today, dayXp, lday: today, ldayXp: lday, spans: spans.slice(-80), rounds: (p.rounds || 0) + rounds,
       streak: d.state && d.state.streak != null ? clampInt(d.state.streak, 0, 3650) : (p.streak || 0),
       rids: [...(p.rids || []), ...fresh].slice(-300),
       lastSeen: now,
+      pub, keys: nameKeys(name), card: cleanCard(d.card, p.card || null),
     };
     tx.update(pref, upd);
-    return { p: { ...p, ...upd }, gained, micdrop, renamed: name !== p.name || avatar !== p.avatar };
+    return { p: { ...p, ...upd }, gained, micdrop, renamed: name !== p.name || avatar !== p.avatar, qual, qGained: logDocs.some((x) => x.data.q) };
   });
   if (res.gone) throw new HttpsError("unauthenticated", "Please sign in again.");
   const p = res.p;
   const level = levelFromXp(p.xp);
 
   // 4. Boards (small top-20 lists in one document each).
-  const entry = { p: pid, n: p.name, a: p.avatar, c: !!p.club, l: level };
+  const entry = { p: pid, n: p.name, a: p.avatar, c: !!p.club, l: level, u: p.pub };
   const boardUpdates = [];
-  if (res.gained > 0 || res.renamed) {
+  if ((res.gained > 0 || res.renamed) && !p.hideBoard && !p.dq) {
     boardUpdates.push(upsertTop(db().doc("arenaBoards/top"), { ...entry, x: p.xp }, (r) => r.x));
   }
   if (res.micdrop) {
@@ -517,21 +715,270 @@ exports.arenaSync = onCall({ cors: true, timeoutSeconds: 30 }, async (req) => {
     dq = !!(m[pid] && m[pid].dq);
     standings = Object.entries(m)
       .filter(([, v]) => !v.dq) // disqualified by the club
-      .map(([k, v]) => ({ name: v.n || "Speaker", avatar: v.a || "🙂", xp: v.x || 0, level: v.l || 1, club: !!v.c, me: k === pid }))
+      .map(([k, v]) => ({ name: v.n || "Speaker", avatar: v.a || "🙂", xp: v.x || 0, level: v.l || 1, club: !!v.c, me: k === pid, pub: v.u || null }))
       .sort((a, b) => b.xp - a.xp || a.name.localeCompare(b.name));
     rank = standings.findIndex((r) => r.me) + 1;
   }
   const zones = zonesFor(standings.length);
   const mark = (rows) => rows.map(({ p: id, ...r }) => ({ ...r, me: id === pid }));
+  const board = await contestStandings(res.qGained && !(boardMem.data && boardMem.data.ranks && boardMem.data.ranks[pid])).catch((e) => { console.error("contest", e && e.message); return null; });
+  const myRank = board && board.ranks && board.ranks[pid];
+  const myKey = reg ? reg.rec : null;
+  const ks = myKey ? keyStatus(myKey, cfg.app.sigs) : null;
   return {
+    contest: {
+      cfg: cfg.contest,
+      me: { pts: myRank ? myRank[1] : 0, rank: myRank ? myRank[0] : 0, games: myRank ? myRank[2] : 0, q: p.cq || 0, hidden: !!p.hideBoard, dq: !!p.dq },
+      total: board ? board.total || 0 : 0,
+      top: board ? (board.list || []).slice(0, 20).map((r) => ({ name: r.n, avatar: r.a, club: !!r.c, pub: r.u || null, pts: r.s, games: r.g, me: r.p === pid })) : [],
+    },
+    trust: reg ? { kid: reg.kid, ok: !!(ks && ks.ok), trusted: !!(ks && ks.trusted), why: ks ? ks.why : reg.rec.why } : null,
+    qual: res.qual || {},
     player: publicPlayer(pid, p),
     league: { tierIndex: p.tier || 0, rank, standings, weekEnds: weekEndsMs(now), lastResult: p.resultWeek === week ? p.lastResult || "" : "", up: zones.up, down: zones.down, dq },
     prize: prize.on ? { on: true, since: prize.since, dayCap: prize.dayCap } : null,
     boards: {
-      top: mark(((top.exists && top.data().list) || []).map((r) => ({ p: r.p, name: r.n, avatar: r.a, club: !!r.c, level: r.l, xp: r.x }))),
-      micdrop: { day: today, n: micdropNum(now), list: mark(((md.exists && md.data().list) || []).map((r) => ({ p: r.p, name: r.n, avatar: r.a, club: !!r.c, score: r.s, grid: r.g }))) },
+      top: mark(((top.exists && top.data().list) || []).map((r) => ({ p: r.p, name: r.n, avatar: r.a, club: !!r.c, level: r.l, xp: r.x, pub: r.u || null }))),
+      micdrop: { day: today, n: micdropNum(now), list: mark(((md.exists && md.data().list) || []).map((r) => ({ p: r.p, name: r.n, avatar: r.a, club: !!r.c, score: r.s, grid: r.g, pub: r.u || null }))) },
     },
   };
+});
+
+/* ───────────────────────── feedback from players ───────────────────────── */
+const fbCalls = new Map();
+exports.arenaFeedback = onCall({ cors: true, timeoutSeconds: 20 }, async (req) => {
+  const d = req.data || {};
+  const text = String(d.text || "").replace(/\s+/g, " ").trim().slice(0, 2000);
+  const rating = clampInt(d.rating, 0, 5);
+  if (!text && !rating) throw new HttpsError("invalid-argument", "Write a few words first.");
+  let pid = null;
+  if (typeof d.token === "string" && d.token.length >= 20) pid = await sessionPid(d.token).catch(() => null);
+  const who = pid || clientIp(req.rawRequest) || "anon";
+  const now = Date.now();
+  const c = fbCalls.get(who);
+  if (c && now - c[1] < 3600e3 && c[0] >= 10) throw new HttpsError("resource-exhausted", "Thanks! That's a lot of feedback for one hour.");
+  fbCalls.set(who, c && now - c[1] < 3600e3 ? [c[0] + 1, c[1]] : [1, now]);
+  let name = "";
+  if (pid) { const ps = await db().doc(`arenaPlayers/${pid}`).get(); name = ps.exists ? String(ps.data().name || "") : ""; }
+  await db().collection("arenaFeedback").add({ pid, name, text, rating, ctx: String(d.ctx || "").slice(0, 40), ver: String(d.ver || "").slice(0, 20), at: now });
+  return { ok: true };
+});
+
+/* ───────────────────────── admin: contest settings and every player's details ───────────────────────── */
+function trustLabel(p, pinned) {
+  const ks = Object.values(p.dk || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).map((k) => keyStatus(k, pinned));
+  if (!ks.length) return "none";
+  if (ks.some((k) => k.ok && k.trusted)) return "trusted";
+  const k = ks[0];
+  return k.why === "unlocked" ? "unlocked" : k.why === "signature" ? "modified" : k.why === "software" ? "nohw" : "bad";
+}
+const SERIOUS = ["badsig", "key-signature", "rooted", "debugger", "emulator", "clock", "replay", "overlap", "rate"];
+const cleanPid = (v) => (typeof v === "string" && /^[A-Za-z0-9_-]{6,100}$/.test(v) ? v : "");
+
+exports.arenaAdmin = onCall({ cors: true, timeoutSeconds: 120, memory: "512MiB" }, async (req) => {
+  const who = await requireAdmin(req);
+  const d = req.data || {};
+  const now = Date.now();
+  const action = String(d.action || "");
+  if (action === "overview") {
+    const [cfg, qs, board, fb] = await Promise.all([
+      contestSettings(true), db().collection("arenaPlayers").get(), contestStandings(false),
+      db().collection("arenaFeedback").orderBy("at", "desc").limit(80).get(),
+    ]);
+    const players = [];
+    qs.forEach((doc) => players.push({ id: doc.id, ...doc.data() }));
+    const byDev = {};
+    for (const p of players) for (const dv of p.devs || []) (byDev[dv] = byDev[dv] || []).push(p);
+    const sigSeen = {};
+    for (const p of players) {
+      const mine = new Set();
+      for (const k of Object.values(p.dk || {})) for (const x of k.sigs || []) mine.add(x);
+      for (const x of mine) sigSeen[x] = (sigSeen[x] || 0) + 1;
+    }
+    const today = dayKey(now), weekAgo = dayKey(now - 6 * DAY_MS);
+    const rows = players.map((p) => {
+      const shared = [...new Set((p.devs || []).flatMap((dv) => (byDev[dv] || []).filter((o) => o.id !== p.id).map((o) => o.name || "Speaker")))];
+      const similar = players.filter((o) => o.id !== p.id && CONTEST.similarNames(o.name, p.name)).map((o) => o.name || "Speaker").slice(0, 5);
+      const dv = Object.entries(p.days || {});
+      const rank = board && board.ranks ? board.ranks[p.id] : null;
+      const serious = SERIOUS.reduce((a, k) => a + ((p.nq || {})[k] || 0), 0);
+      const nqTop = Object.entries(p.nq || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => [k, n]);
+      return {
+        pid: p.id, name: p.name || "Speaker", email: p.email || "", avatar: p.avatar || "🙂", club: !!p.club,
+        level: levelFromXp(p.xp || 0), xp: p.xp || 0, rounds: p.rounds || 0, q: p.cq || 0,
+        secs: dv.reduce((a, [, v]) => a + (v[1] || 0), 0), appSecs: Object.values(p.use || {}).reduce((a, v) => a + (v[0] || 0), 0),
+        daysActive: dv.length, today: p.days && p.days[today] ? p.days[today][0] : 0, week: dv.filter(([k]) => k >= weekAgo).reduce((a, [, v]) => a + v[0], 0),
+        last: p.lastSeen || 0, joined: p.createdAt || 0,
+        pts: rank ? rank[1] : 0, rank: rank ? rank[0] : 0, games: rank ? rank[2] : 0,
+        hide: !!p.hideBoard, dq: !!p.dq, vchk: p.vchk || null, trust: trustLabel(p, cfg.app.sigs), ver: p.ver || "",
+        shared, similar, serious, nqTop, ai: p.aiN || 0,
+      };
+    });
+    const stats = {
+      players: rows.length, activeToday: rows.filter((r) => r.today > 0).length, activeWeek: rows.filter((r) => r.week > 0).length,
+      roundsToday: rows.reduce((a, r) => a + r.today, 0), qualifying: rows.reduce((a, r) => a + r.q, 0), ranked: board ? board.total || 0 : 0,
+      trusted: rows.filter((r) => r.trust === "trusted").length,
+    };
+    const feedback = [];
+    fb.forEach((doc) => { const f = doc.data(); feedback.push({ id: doc.id, pid: f.pid || null, name: f.name || "", text: f.text || "", rating: f.rating || 0, ctx: f.ctx || "", at: f.at || 0 }); });
+    return { cfg: cfg.contest, sigs: cfg.app.sigs, sigSeen, rows, stats, feedback, reasons: CONTEST.REASONS };
+  }
+  if (action === "player") {
+    const pid = cleanPid(d.pid);
+    if (!pid) throw new HttpsError("invalid-argument", "Unknown player.");
+    const [ps, rs, fb, all, cfg, board] = await Promise.all([
+      db().doc(`arenaPlayers/${pid}`).get(),
+      db().collection(`arenaLog/${pid}/r`).orderBy("at", "desc").limit(1500).get(),
+      db().collection("arenaFeedback").where("pid", "==", pid).limit(100).get(),
+      db().collection("arenaPlayers").get(), contestSettings(), contestStandings(false),
+    ]);
+    if (!ps.exists) throw new HttpsError("not-found", "That player isn't here any more.");
+    const p = ps.data();
+    const rounds = [];
+    rs.forEach((doc) => rounds.push({ rid: doc.id, ...doc.data() }));
+    rounds.sort((a, b) => (a.at || 0) - (b.at || 0));
+    const sharedDevice = [], similar = [];
+    all.forEach((doc) => {
+      if (doc.id === pid) return;
+      const o = doc.data();
+      if ((o.devs || []).some((x) => (p.devs || []).includes(x))) sharedDevice.push(o.name || "Speaker");
+      if (CONTEST.similarNames(o.name, p.name)) similar.push(o.name || "Speaker");
+    });
+    const feedback = [];
+    fb.forEach((doc) => { const f = doc.data(); feedback.push({ text: f.text || "", rating: f.rating || 0, ctx: f.ctx || "", at: f.at || 0 }); });
+    feedback.sort((a, b) => b.at - a.at);
+    const rank = board && board.ranks ? board.ranks[pid] : null;
+    return {
+      player: {
+        pid, name: p.name || "Speaker", email: p.email || "", avatar: p.avatar || "🙂", club: !!p.club, xp: p.xp || 0, level: levelFromXp(p.xp || 0),
+        tier: p.tier || 0, streak: p.streak || 0, rounds: p.rounds || 0, q: p.cq || 0, joined: p.createdAt || 0, last: p.lastSeen || 0, ver: p.ver || "",
+        days: p.days || {}, hours: p.hours || [], wdays: p.wdays || [], gmix: p.gmix || {}, use: p.use || {}, nq: p.nq || {}, cb: p.cb || {},
+        hide: !!p.hideBoard, dq: !!p.dq, vchk: p.vchk || null, card: p.card || null, devs: p.devs || [], pub: p.pub || "",
+        pts: rank ? rank[1] : 0, rank: rank ? rank[0] : 0, games: rank ? rank[2] : 0, trust: trustLabel(p, cfg.app.sigs),
+      },
+      keys: Object.entries(p.dk || {}).map(([kid, k]) => ({ kid, lvl: k.lvl, locked: k.lk, boot: k.bt, sigs: k.sigs || [], patch: k.patch || 0, os: k.os || 0, model: k.model || "", sdk: k.sdk || 0, at: k.at || 0, dev: k.dev || "", status: keyStatus(k, cfg.app.sigs) })),
+      rounds: rounds.slice().reverse(),
+      flags: CONTEST.flagsFor(rounds, { sharedDevice, similar }),
+      feedback, reasons: CONTEST.REASONS, notes: CONTEST.NOTES, official: cfg.app.sigs,
+    };
+  }
+  if (action === "saveContest") {
+    const title = String(d.title || "").trim().slice(0, 80);
+    const body = String(d.body || "").trim().slice(0, 800);
+    await db().doc("arenaConfig/contest").set({ title, body, on: d.on !== false, by: who.name, at: now });
+    cfgMem.at = 0;
+    return { ok: true, cfg: { title, body, on: d.on !== false } };
+  }
+  if (action === "pinSig" || action === "unpinSig") {
+    const list = (Array.isArray(d.sigs) ? d.sigs : [d.sig]).map((x) => String(x || "").toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x));
+    if (!list.length) throw new HttpsError("invalid-argument", "That isn't an app signature.");
+    const ref = db().doc("arenaConfig/app");
+    const cur = await ref.get();
+    const old = cur.exists && Array.isArray(cur.data().sigs) ? cur.data().sigs : [];
+    const sigs = action === "pinSig" ? [...new Set([...old, ...list])] : old.filter((x) => !list.includes(x));
+    await ref.set({ sigs, by: who.name, at: now });
+    cfgMem.at = 0;
+    await contestStandings(true);
+    return { ok: true, sigs };
+  }
+  if (action === "hide" || action === "dq") {
+    const pid = cleanPid(d.pid);
+    if (!pid) throw new HttpsError("invalid-argument", "Unknown player.");
+    const on = !!d.on;
+    await db().doc(`arenaPlayers/${pid}`).update(action === "hide" ? { hideBoard: on } : { dq: on });
+    if (on) {
+      const tref = db().doc("arenaBoards/top");
+      await db().runTransaction(async (tx) => {
+        const t = await tx.get(tref);
+        if (t.exists) tx.set(tref, { list: (t.data().list || []).filter((r) => r.p !== pid) }, { merge: true });
+      });
+    }
+    await contestStandings(true);
+    return { ok: true };
+  }
+  if (action === "verify") {
+    const pid = cleanPid(d.pid);
+    if (!pid) throw new HttpsError("invalid-argument", "Unknown player.");
+    const vchk = { done: !!d.done, note: String(d.note || "").slice(0, 300), at: now, by: who.name };
+    await db().doc(`arenaPlayers/${pid}`).update({ vchk });
+    return { ok: true, vchk };
+  }
+  throw new HttpsError("invalid-argument", "Unknown action.");
+});
+
+/* ───────────────────────── member search (signed-in players) ───────────────────────── */
+
+const peopleCalls = new Map(); // pid -> [count, windowStart], best effort per server instance
+function peopleLimit(pid) {
+  const now = Date.now(), w = peopleCalls.get(pid);
+  if (!w || now - w[1] > 60000) { peopleCalls.set(pid, [1, now]); return; }
+  if (++w[0] > 60) throw new HttpsError("resource-exhausted", "Slow down a little and try again in a minute.");
+}
+async function sessionPid(token) {
+  if (typeof token !== "string" || token.length < 20 || token.length > 100) throw new HttpsError("unauthenticated", "Please sign in again.");
+  const ss = await db().doc(`arenaSessions/${sha(token)}`).get();
+  if (!ss.exists) throw new HttpsError("unauthenticated", "Please sign in again.");
+  return ss.data().pid;
+}
+const searchRow = (p) => ({ pub: p.pub, name: p.name || "Speaker", avatar: p.avatar || "🙂", club: !!p.club, level: levelFromXp(p.xp || 0), tier: p.tier || 0 });
+/** What anyone signed in may see about a player: no email, no rounds, no exact times. */
+function safeProfile(p, me, rank) {
+  const c = p.card || {};
+  const joined = p.createdAt ? new Date(p.createdAt + IST_MS).toISOString().slice(0, 7) : "";
+  return {
+    pub: p.pub, name: p.name || "Speaker", avatar: p.avatar || "🙂", club: !!p.club,
+    level: levelFromXp(p.xp || 0), xp: p.xp || 0, tier: p.tier || 0, tierName: TIER_NAMES[p.tier || 0], rank: rank || 0,
+    streak: c.streak != null ? c.streak : (p.streak || 0), bestStreak: c.bestStreak || 0,
+    rounds: Math.max(p.rounds || 0, c.rounds || 0), mins: c.mins || 0, words: c.words || 0,
+    badges: c.badges || [], rare: c.rare || [], skills: c.skills || {}, best: c.best || {}, fav: c.fav || "",
+    joined, active: !!p.lastSeen && Date.now() - p.lastSeen < 7 * DAY_MS, me: !!me, hidden: me ? !!p.hidden : undefined,
+  };
+}
+
+exports.arenaPeople = onCall({ cors: true, timeoutSeconds: 20 }, async (req) => {
+  const d = req.data || {};
+  const pid = await sessionPid(d.token);
+  peopleLimit(pid);
+  if (d.action === "search") {
+    const q = String(d.q || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N} ]+/gu, " ").trim();
+    const first = q.split(" ").filter((w) => w.length >= 2)[0];
+    if (!first) return { results: [] };
+    const snap = await db().collection("arenaPlayers").where("keys", "array-contains", first.slice(0, 12)).limit(60).get();
+    const rest = q.split(" ").filter((w) => w.length >= 1).slice(1);
+    const rows = snap.docs.map((s) => ({ id: s.id, p: s.data() }))
+      .filter(({ id, p }) => p.pub && (!p.hidden || id === pid) && rest.every((w) => (p.keys || []).some((k) => k.startsWith(w.slice(0, 12))) || String(p.name || "").toLowerCase().includes(w)))
+      .sort((a, b) => (String(b.p.name || "").toLowerCase().startsWith(q) - String(a.p.name || "").toLowerCase().startsWith(q)) || (b.p.xp || 0) - (a.p.xp || 0))
+      .slice(0, 20)
+      .map(({ id, p }) => ({ ...searchRow(p), me: id === pid }));
+    return { results: rows };
+  }
+  if (d.action === "profile") {
+    const pub = String(d.pub || "");
+    if (!/^[A-Za-z0-9_-]{8,20}$/.test(pub)) throw new HttpsError("not-found", "That speaker isn't here.");
+    const m = await db().doc(`arenaPub/${pub}`).get();
+    if (!m.exists) throw new HttpsError("not-found", "That speaker isn't here.");
+    const tid = m.data().pid;
+    const ps = await db().doc(`arenaPlayers/${tid}`).get();
+    if (!ps.exists) throw new HttpsError("not-found", "That speaker isn't here.");
+    const p = ps.data();
+    const me = tid === pid;
+    if (p.hidden && !me) throw new HttpsError("not-found", "This speaker keeps their profile private.");
+    let rank = 0;
+    if (p.group && p.week === weekKey(Date.now())) {
+      const gs = await db().doc(`arenaGroups/${p.group}`).get();
+      if (gs.exists) {
+        const rows = Object.entries(gs.data().m || {}).filter(([, v]) => !v.dq).sort((a, b) => (b[1].x || 0) - (a[1].x || 0) || String(a[1].n || "").localeCompare(String(b[1].n || "")));
+        rank = rows.findIndex(([k]) => k === tid) + 1;
+      }
+    }
+    return { profile: safeProfile(p, me, rank) };
+  }
+  if (d.action === "privacy") {
+    const hidden = !!d.hidden;
+    await db().doc(`arenaPlayers/${pid}`).update({ hidden });
+    return { ok: true, hidden };
+  }
+  throw new HttpsError("invalid-argument", "Unknown action.");
 });
 
 /* ───────────────────────── Prize check (club admins) ───────────────────────── */
@@ -675,4 +1122,4 @@ function upsertTop(ref, row, score, keepBest = false) {
 }
 
 // For tests (not enumerable, so index.js doesn't export it as a function).
-Object.defineProperty(exports, "_arena", { enumerable: false, value: { settle, zonesFor, levelFromXp, cleanName, cleanGrid, weekKey, weekEndsMs, dayKey, emailId, codeHash, normEmail, fairness, summarise, resetPrizeCache: () => { prizeCache = null; } } });
+Object.defineProperty(exports, "_arena", { enumerable: false, value: { settle, zonesFor, levelFromXp, cleanName, cleanGrid, weekKey, weekEndsMs, dayKey, emailId, codeHash, normEmail, fairness, summarise, nameKeys, cleanCard, resetPrizeCache: () => { prizeCache = null; } } });

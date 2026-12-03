@@ -252,7 +252,7 @@
     },
     admin: {
       groups: [
-        ['Members & points', ['matrix', 'x:prize', 'attendance', 'x:checkin', 'excel', 'guests']],
+        ['Members & points', ['matrix', 'x:contest', 'x:arenaplayers', 'attendance', 'x:checkin', 'excel', 'guests']],
         ['Meetings', ['x:timer', 'x:meettimes', 'voting', 'documentation', 'pathways']],
         ['Public site', ['gallery', 'videos', 'notifications']],
       ],
@@ -764,7 +764,7 @@
     post({ type: 'dashReady', kind: KIND });
     window.__uxDash = { kind: KIND, goSection, currentSection, openMore, myName, initials, pushState, back };
     ['/app/feat.css'].forEach((href) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); });
-    ['/app/art.js', '/app/intro.js', '/app/feat.js', '/app/tools.js'].forEach((src) => { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.head.appendChild(sc); });
+    ['/app/img/art/index.js', '/app/art.js', '/app/intro.js', '/app/feat.js', '/app/tools.js'].forEach((src) => { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.head.appendChild(sc); });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

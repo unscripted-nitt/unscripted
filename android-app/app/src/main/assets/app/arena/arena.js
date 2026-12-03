@@ -17,6 +17,7 @@
 
   /* ───────────────────────── icons ───────────────────────── */
   const P = {
+    search: '<path d="M10 3a7 7 0 0 1 5.6 11.2l4.6 4.6-1.4 1.4-4.6-4.6A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/>',
     mic: '<path d="M12 2a4 4 0 0 1 4 4v6a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4zm-7 9h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.9V21h-2v-3.1A7 7 0 0 1 5 11z"/>',
     plane: '<path d="M2.5 11.2 21 3.5l-4.3 17.2-5.1-5.3-3.4 3.3.6-5.2L17 6.8 7.6 12.6z"/>',
     pause: '<path d="M7 4h3.5v16H7zm6.5 0H17v16h-3.5z"/><circle cx="20.5" cy="4" r="1.5"/>',
@@ -109,10 +110,17 @@
     lastSync: 0,
     seenIntro: {},
     seenChapters: [],
+    contest: null, // the club's contest message and standings (from the server)
+    qual: {}, // rid -> { q, why }: did each round count for the contest
+    trustReg: {}, // account -> registered contest key
+    use: {}, // day -> [seconds in the Arena, opens]
+    noticed: {}, // one-time notices already shown
   });
   let S = Object.assign(fresh(), A.load() || {});
-  /** Prize week: the club turned on fair-play checks for the league (signed-in players). */
-  const prizeOn = () => !!(S.account && S.prize && S.prize.on);
+  for (const k of ['qual', 'trustReg', 'use', 'noticed']) if (!S[k] || typeof S[k] !== 'object') S[k] = {};
+  // The old prize weeks became the always-on contest.
+  const prizeOn = () => false;
+  const contestOn = () => !!(S.contest && S.contest.cfg && S.contest.cfg.on !== false);
   if (!Array.isArray(S.seenChapters)) S.seenChapters = [];
   if (!S.settings.roundSecs) S.settings.roundSecs = 120;
   const save = (now) => A.save(S, now);
@@ -261,17 +269,20 @@
     $('#topLeague').innerHTML = tierSvg(S.league ? S.league.tierIndex : 0);
     $('#topAvatar').textContent = S.profile.avatar || '🙂';
   }
-  function page(kind) {
-    const open = openPages.find((p) => p.kind === kind);
+  const PAGE_TITLE = { leagues: 'Leagues', profile: 'You', people: 'Find speakers', speaker: 'Speaker' };
+  function page(kind, data) {
+    const key = kind === 'speaker' ? 'speaker:' + data.pub : kind;
+    const open = openPages.find((p) => p.key === key);
     if (open) return open;
     const el = document.createElement('div');
     el.className = 'ga-page';
     el.setAttribute('style', art('waves', 'pg' + kind, { w: 300, h: 60, grain: false }));
-    el.innerHTML = `<div class="ga-page-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><b>${kind === 'leagues' ? 'Leagues' : 'You'}</b></div><div class="ga-page-body"></div>`;
+    el.innerHTML = `<div class="ga-page-top"><button class="ga-icon" data-back aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><b>${PAGE_TITLE[kind] || ''}</b></div><div class="ga-page-body"></div>`;
     document.body.appendChild(el);
     requestAnimationFrame(() => el.classList.add('on'));
     const body = $('.ga-page-body', el);
-    const pg = { kind, el, body, render: () => (kind === 'leagues' ? renderLeagues(body) : renderProfile(body)) };
+    const RENDER = { leagues: renderLeagues, profile: renderProfile, people: renderPeople, speaker: (b) => renderSpeaker(b, data.pub) };
+    const pg = { kind, key, el, body, render: () => RENDER[kind](body) };
     let closed = false;
     const close = (viaBack) => {
       if (closed) return;
@@ -361,6 +372,7 @@
         ${echo(mood)}
         <div style="flex:1;min-width:0"><div class="ga-bubble">${name ? `Hi ${esc(name)}! ` : ''}${esc(line)}</div></div>
       </div>
+      ${contestBanner()}
       ${wDone && ch.next
         ? `<button class="ga-btn ga-workout ga-in" style="--i:1" data-act="continue">${icon('bolt')}Continue: ${esc(ch.next.goal)}</button>`
         : `<button class="ga-btn ga-workout ga-in" style="--i:1" data-act="workout">${icon('bolt')}${wDone ? 'Train again' : 'Start today\'s workout'}<small>3 rounds · about 6 min</small></button>`}
@@ -539,7 +551,8 @@
       <small style="color:var(--mid);font-weight:700">${ends ? `Ends in ${days ? days + 'd ' : ''}${hours}h` : 'Weekly league'}</small>
       <div class="ga-tiers">${TIERS.map((t, i) => `<i style="--c:${t.c2}" class="${i <= ti ? 'on' : ''}"></i>`).join('')}</div>
       ${lg && lg.lastResult ? `<p class="ga-note" style="margin:8px 0 0">${esc(lg.lastResult)}</p>` : ''}</div>
-      ${prizeOn() ? `<button class="ga-card ga-prize ga-in" data-act="prizehow"><span class="ic">${icon('crown', '#FBBF24')}</span><span><b>Prize week</b><small>${lg && lg.dq ? 'The club took you out of this week\'s prize league. Talk to the team if you think that\'s a mistake.' : 'Rounds count when the camera sees you speaking and your words make sense. Tap for the rules.'}</small></span><span class="go">›</span></button>` : ''}
+      <button class="ga-card ga-find ga-in" data-act="people"><span class="ic">${icon('search', '#fff')}</span><span><b>Find speakers</b><small>Search club members and see their levels, skills and badges</small></span><span class="go">›</span></button>
+      ${contestSection()}
       ${rows.length ? `<div class="ga-rows">${rows.map((r, i) => {
         const rank = i + 1;
         const up = lg.up != null ? lg.up : rows.length >= 10 ? Math.max(3, Math.round(rows.length * 0.24)) : 3;
@@ -548,7 +561,7 @@
         const zone = canUp && rank <= up ? 'up' : down && ti > 0 && rank > rows.length - down ? 'down' : '';
         const div = (canUp && rank === up + 1 && rank <= rows.length ? '<div class="ga-zone">▲ PROMOTION ZONE ▲</div>' : '')
           + (down && ti > 0 && rank === rows.length - down + 1 ? '<div class="ga-zone down">▼ DEMOTION ZONE ▼</div>' : '');
-        return `${div}<div class="ga-row ${r.me ? 'me' : ''}" style="--i:${i}"><span class="rk ${zone}">${rank}</span><span class="av">${esc(r.avatar || '🙂')}</span>
+        return `${div}<div class="ga-row ${r.me ? 'me' : ''} ${r.pub ? 'tap' : ''}" style="--i:${i}" ${r.pub ? `data-pub="${esc(r.pub)}"` : ''}><span class="rk ${zone}">${rank}</span><span class="av">${esc(r.avatar || '🙂')}</span>
           <span class="nm">${esc(r.name || 'Speaker')}${r.club ? ' ⭐' : ''}<small>${r.me ? 'You' : 'Level ' + (r.level || 1)}</small></span><span class="xp">${r.xp} XP</span></div>`;
       }).join('')}</div>` : `<div class="ga-card ga-empty">${echo('wow')}<b>Your league starts with a round</b><p class="ga-note">Play any game and sync to see this week's group.</p></div>`}
       ${boardsHtml()}`;
@@ -559,12 +572,94 @@
     let html = '';
     const md = b.micdrop;
     if (md && md.day === A.dayKey() && md.list && md.list.length) {
-      html += `<div class="ga-h">Today's Mic Drop #${md.n || micdropNum()}</div><div class="ga-rows">${md.list.slice(0, 10).map((r, i) => `<div class="ga-row ${r.me ? 'me' : ''}" style="--i:${i}"><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span><span class="nm">${esc(r.name)}${r.club ? ' ⭐' : ''}<small>${esc(r.grid || '')}</small></span><span class="xp">${r.score}</span></div>`).join('')}</div>`;
+      html += `<div class="ga-h">Today's Mic Drop #${md.n || micdropNum()}</div><div class="ga-rows">${md.list.slice(0, 10).map((r, i) => `<div class="ga-row ${r.me ? 'me' : ''} ${r.pub ? 'tap' : ''}" style="--i:${i}" ${r.pub ? `data-pub="${esc(r.pub)}"` : ''}><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span><span class="nm">${esc(r.name)}${r.club ? ' ⭐' : ''}<small>${esc(r.grid || '')}</small></span><span class="xp">${r.score}</span></div>`).join('')}</div>`;
     }
     if (b.top && b.top.length) {
-      html += `<div class="ga-h">All-time top speakers</div><div class="ga-rows">${b.top.slice(0, 10).map((r, i) => `<div class="ga-row ${r.me ? 'me' : ''}" style="--i:${i}"><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span><span class="nm">${esc(r.name)}${r.club ? ' ⭐' : ''}<small>Level ${r.level}</small></span><span class="xp">${r.xp} XP</span></div>`).join('')}</div>`;
+      html += `<div class="ga-h">All-time top speakers</div><div class="ga-rows">${b.top.slice(0, 10).map((r, i) => `<div class="ga-row ${r.me ? 'me' : ''} ${r.pub ? 'tap' : ''}" style="--i:${i}" ${r.pub ? `data-pub="${esc(r.pub)}"` : ''}><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span><span class="nm">${esc(r.name)}${r.club ? ' ⭐' : ''}<small>Level ${r.level}</small></span><span class="xp">${r.xp} XP</span></div>`).join('')}</div>`;
     }
     return html;
+  }
+
+  /* ───────────────────────── member search ───────────────────────── */
+  const peopleCache = new Map(); // pub -> { at, profile }
+  function renderPeople(v) {
+    if (v.dataset.built) return; // keep what's typed when the page re-renders after a sync
+    v.dataset.built = '1';
+    if (!S.account) {
+      v.innerHTML = `<div class="ga-card ga-empty ga-in">${echo('wow')}<b>Sign up to find speakers</b><p class="ga-note">Members can see each other's levels, leagues, skills and badges. Your email is never shown.</p><button class="ga-btn" data-act="signup">Sign up free</button></div>`;
+      return;
+    }
+    const league = (S.league && S.league.standings || []).filter((r) => r.pub && !r.me).slice(0, 8).map((r) => ({ ...r, tier: S.league.tierIndex || 0 }));
+    v.innerHTML = `<div class="ga-search ga-in"><span class="ic">${icon('search', 'currentColor')}</span><input type="search" placeholder="Search by name" autocomplete="off" autocapitalize="words" enterkeyhint="search" maxlength="40"></div>
+      <div class="ga-people"></div>
+      <div class="ga-people-hint">${league.length ? `<div class="ga-h">In your league</div><div class="ga-rows">${league.map(personRow).join('')}</div>` : ''}
+        <p class="ga-note" style="text-align:center;margin-top:16px">Only safe stats are shared: level, league, streak, skills, badges and words. Never emails or recordings.</p></div>`;
+    const input = $('input', v), list = $('.ga-people', v), hint = $('.ga-people-hint', v);
+    let t = 0, seq = 0;
+    const run = async () => {
+      const q = input.value.trim();
+      hint.hidden = q.length >= 2;
+      if (q.length < 2) { list.innerHTML = ''; return; }
+      if (!navigator.onLine) { list.innerHTML = '<p class="ga-note" style="text-align:center">You\'re offline. Search needs the internet.</p>'; return; }
+      const my = ++seq;
+      list.innerHTML = '<div class="ga-people-wait"><span></span>Searching…</div>';
+      try {
+        const r = await callFn('arenaPeople', { token: S.account.token, action: 'search', q });
+        if (my !== seq) return;
+        list.innerHTML = r.results && r.results.length ? `<div class="ga-rows">${r.results.map(personRow).join('')}</div>` : `<p class="ga-note" style="text-align:center;margin-top:18px">No speakers called "${esc(q)}" yet.</p>`;
+      } catch (e) {
+        if (my !== seq) return;
+        list.innerHTML = `<p class="ga-note" style="text-align:center">${esc(e.code === 'UNAUTHENTICATED' ? 'Please sign in again.' : 'Couldn\'t search right now. Try again in a moment.')}</p>`;
+      }
+    };
+    input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 320); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(t); run(); input.blur(); } });
+    setTimeout(() => input.focus(), 350);
+  }
+  function personRow(r) {
+    return `<div class="ga-row tap ${r.me ? 'me' : ''}" data-pub="${esc(r.pub)}"><span class="av">${esc(r.avatar || '🙂')}</span><span class="nm">${esc(r.name || 'Speaker')}${r.club ? ' ⭐' : ''}<small>Level ${r.level || 1} · ${esc(TIERS[r.tier || 0].name)} League${r.me ? ' · You' : ''}</small></span><span class="go">›</span></div>`;
+  }
+  async function renderSpeaker(v, pub) {
+    const cached = peopleCache.get(pub);
+    if (cached && Date.now() - cached.at < 120000) { v.innerHTML = speakerHtml(cached.profile); afterSpeaker(v, cached.profile); return; }
+    if (v.dataset.loading) return;
+    v.dataset.loading = '1';
+    v.innerHTML = `<div class="ga-people-wait" style="margin-top:40px"><span></span>Loading…</div>`;
+    try {
+      const r = await callFn('arenaPeople', { token: S.account.token, action: 'profile', pub });
+      peopleCache.set(pub, { at: Date.now(), profile: r.profile });
+      v.innerHTML = speakerHtml(r.profile); afterSpeaker(v, r.profile);
+    } catch (e) {
+      v.innerHTML = `<div class="ga-card ga-empty ga-in">${echo('sleep')}<b>${esc(e.code === 'NOT_FOUND' ? (e.message || 'That speaker isn\'t here.') : 'Couldn\'t load this profile.')}</b><p class="ga-note">${e.code === 'NOT_FOUND' ? 'They may have made their profile private.' : 'Check your connection and try again.'}</p></div>`;
+    } finally { delete v.dataset.loading; }
+  }
+  function speakerHtml(p) {
+    const ti = clamp(p.tier || 0, 0, TIERS.length - 1);
+    const joined = p.joined ? new Date(p.joined + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '';
+    const badges = A.BADGES.filter((b) => (p.badges || []).includes(b.id));
+    const words = (p.rare || []).map((wd) => A.WORDS.find((x) => x.word === wd)).filter(Boolean);
+    const games = Object.entries(p.best || {}).filter(([g]) => A.GAMES[g]).sort((a, b) => b[1] - a[1]);
+    const fav = A.GAMES[p.fav];
+    return `<div class="ga-card ga-spk ga-in" style="${art('arches', 'spk' + p.pub, { w: 340, h: 200 })}">
+        <div class="ga-spk-av">${esc(p.avatar || '🙂')}</div>
+        <b class="ga-spk-name">${esc(p.name)}${p.club ? ' <span class="star">⭐</span>' : ''}</b>
+        <small class="ga-spk-sub">Level ${p.level} · ${esc(A.titleFor(p.level))}</small>
+        <div class="ga-spk-league">${tierSvg(ti)}<span><b>${esc(TIERS[ti].name)} League</b><small>${p.rank ? `#${p.rank} this week` : 'Not in a league this week'}</small></span></div>
+        <div class="ga-spk-meta">${p.active ? '<span class="on">● Active this week</span>' : '<span>Not active this week</span>'}${joined ? `<span>Joined ${esc(joined)}</span>` : ''}</div>
+        ${p.me ? `<p class="ga-note" style="margin:10px 0 0">This is how other members see you.${p.hidden ? ' Your profile is hidden from search.' : ''}</p>` : ''}
+      </div>
+      <div class="ga-stats ga-in" style="margin-top:12px"><div class="ga-stat"><b>${p.streak}🔥</b><small>day streak${p.bestStreak > p.streak ? ` · best ${p.bestStreak}` : ''}</small></div><div class="ga-stat"><b>${p.rounds}</b><small>rounds</small></div><div class="ga-stat"><b>${p.mins}</b><small>minutes spoken</small></div></div>
+      ${Object.keys(p.skills || {}).length ? `<div class="ga-h">Speaking skills</div><div class="ga-card ga-in"><canvas class="ga-radar" id="spkRadar"></canvas>
+        <div style="margin-top:8px">${Object.entries(A.SKILLS).map(([k, sk]) => `<div class="ga-set"><span><b style="color:${sk.color}">${esc(sk.name)}</b><small>Club: ${esc(sk.club)}</small></span><b>${Math.round((p.skills || {})[k] || 1000)}</b></div>`).join('')}</div></div>` : ''}
+      ${games.length ? `<div class="ga-h">Best scores${fav ? ` <span style="color:var(--mid);letter-spacing:0">· loves ${esc(fav.name)}</span>` : ''}</div><div class="ga-history ga-in">${games.map(([g, sc]) => `<div class="ga-hist"><span class="gi" style="background:${A.GAMES[g].color}">${icon(GAME_ICON[g] || 'mic')}</span><span class="nm">${esc(A.GAMES[g].name)}</span><b>${sc}</b></div>`).join('')}</div>` : ''}
+      <div class="ga-h">Badges <span style="color:var(--mid);letter-spacing:0">${badges.length}/${A.BADGES.length}</span></div>
+      <div class="ga-card ga-in">${badges.length ? `<div class="ga-badges">${badges.map((b) => `<div class="ga-badge"><div class="bd">${icon(b.icon)}</div><small>${esc(b.name)}</small></div>`).join('')}</div>` : '<p class="ga-note" style="margin:0">No badges yet.</p>'}</div>
+      <div class="ga-h">Words <span style="color:var(--mid);letter-spacing:0">${p.words} collected</span></div>
+      <div class="ga-card ga-in">${words.length ? `<div class="ga-chips">${words.map((x) => `<span class="ga-chip-word" style="--rc:${A.RARITY[x.rarity].color}"><small>${esc(A.RARITY[x.rarity].name)}</small>${esc(x.word)}</span>`).join('')}</div>` : '<p class="ga-note" style="margin:0">No words forged yet.</p>'}</div>`;
+  }
+  function afterSpeaker(v, p) {
+    const cv = $('#spkRadar', v);
+    if (cv) drawRadar(cv, p.skills);
   }
 
   /* ───────────────────────── profile ───────────────────────── */
@@ -592,7 +687,7 @@
       <div class="ga-h">Recent rounds</div>
       <div class="ga-history ga-in">${S.history.slice(0, 8).map((h) => {
         const g = A.GAMES[h.game] || A.GAMES.hotseat;
-        return `<div class="ga-hist"><span class="gi" style="background:${g.color}">${icon(GAME_ICON[h.game] || 'mic')}</span><span class="nm">${esc(h.title || g.name)}<small>${new Date(h.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · ${'★'.repeat(h.stars)}${'☆'.repeat(3 - h.stars)} · ${h.score}</small></span><b style="color:var(--gold)">+${h.xp}</b></div>`;
+        return `<div class="ga-hist"><span class="gi" style="background:${g.color}">${icon(GAME_ICON[h.game] || 'mic')}</span><span class="nm">${esc(h.title || g.name)}<small>${new Date(h.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · ${'★'.repeat(h.stars)}${'☆'.repeat(3 - h.stars)} · ${h.score}${qualTag(h)}</small></span><b style="color:var(--gold)">+${h.xp}</b></div>`;
       }).join('') || '<p class="ga-note">No rounds yet. Your first one is waiting!</p>'}</div>
       <div class="ga-h">Settings</div>
       <div class="ga-card ga-in" style="padding:4px 16px">
@@ -600,8 +695,14 @@
         ${setRow('haptics', 'Vibration', 'Taps on stars, fillers and wins')}
         <div class="ga-set"><span><b>Battery saver</b><small>Simpler graphics, no camera</small></span><div class="ga-seg" data-seg="lite">${['auto', 'on', 'off'].map((k) => `<button class="${S.settings.lite === k ? 'on' : ''}" data-v="${k}">${k === 'auto' ? 'Auto' : k === 'on' ? 'On' : 'Off'}</button>`).join('')}</div></div>
         <div class="ga-set"><span><b>Camera in Living Audience</b><small>Checks eye contact. Stays on your phone.</small></span><button class="ga-switch ${S.settings.camera ? 'on' : ''}" data-set="camera"></button></div>
-        ${prizeOn() ? `<div class="ga-set"><span><b>Camera in prize weeks</b><small>Checks your lips move with your voice, so prize rounds count. Stays on your phone.</small></span><button class="ga-switch ${S.settings.prizeCam ? 'on' : ''}" data-set="prizeCam"></button></div>` : ''}
+        ${A.inApp ? `<div class="ga-set"><span><b>Camera check for the contest</b><small>Checks your lips move with your voice while you play. Nothing is recorded or uploaded.</small></span><button class="ga-switch ${S.settings.contestCam ? 'on' : ''}" data-set="contestCam"></button></div>
+          <div class="ga-set"><span><b>This phone and the contest</b><small>${esc(trustText())}</small></span></div>` : ''}
+        ${S.account ? `<div class="ga-set"><span><b>${esc(S.profile.name || 'Your name')}</b><small>Use your correct full name: it matters for club inductions.</small></span><button class="ga-link" data-act="rename">Change</button></div>` : ''}
+        <button class="ga-link" data-act="feedback" style="width:100%;padding:10px 0;text-align:left">Send feedback to the club ›</button>
+        <button class="ga-link" data-act="contesthow" style="width:100%;padding:10px 0;text-align:left">How the contest works ›</button>
         ${['unsupported', 'none', 'unknown'].includes(A.Asr.state) ? '' : `<div class="ga-set"><span><b>Content checks</b><small>${A.Asr.state === 'ready' ? 'Speech pack installed. Echo understands your words.' : 'Get the speech pack (36 MB, once) so the games check what you say.'}</small></span><button class="ga-link" data-act="speechpack" style="padding:6px 0">${A.Asr.state === 'ready' ? 'Manage' : 'Get it'}</button></div>`}
+        ${S.account ? `<div class="ga-set"><span><b>Show me in member search</b><small>Others see your level, league, streak, skills, badges and words. Never your email.</small></span><button class="ga-switch ${S.settings.hideProfile ? '' : 'on'}" data-act="privacy"></button></div>
+          <button class="ga-link" data-act="myprofile" style="width:100%;padding:10px 0;text-align:left">See your profile as others do ›</button>` : ''}
         ${S.account ? `<div class="ga-set"><span><b>${esc(S.account.email)}</b><small>Signed in · synced ${S.lastSync ? timeAgo(S.lastSync) : 'not yet'}</small></span><button class="ga-link" data-act="signout">Sign out</button></div>` : ''}
       </div>`;
     drawRadar($('#radar', v));
@@ -630,7 +731,7 @@
     const h = Math.round(m / 60);
     return h < 24 ? h + ' h ago' : Math.round(h / 24) + ' d ago';
   }
-  function drawRadar(cv) {
+  function drawRadar(cv, skills = S.skills) {
     if (!cv) return;
     const keys = Object.keys(A.SKILLS);
     const size = cv.clientWidth || 300;
@@ -639,7 +740,7 @@
     const g = cv.getContext('2d');
     g.scale(dpr, dpr);
     const cx = size / 2, cy = size / 2, R = size * 0.32;
-    const val = (k) => clamp(((S.skills[k] || 1000) - 600) / 1200, 0.08, 1);
+    const val = (k) => clamp(((skills[k] || 1000) - 600) / 1200, 0.08, 1);
     const ang = (i) => -Math.PI / 2 + i * (Math.PI * 2 / keys.length);
     g.strokeStyle = 'rgba(255,255,255,.1)';
     for (let ring = 1; ring <= 4; ring++) {
@@ -704,6 +805,8 @@
 
   /** Runs a game from intro to results. opts: {mode, node, diff, boss, target, topic, workout, duration} */
   async function runGame(id, opts = {}) {
+    // The speech checker is required to play (the contest depends on it).
+    if (A.inApp && (A.Asr.state === 'missing' || A.Asr.state === 'downloading')) { packGate(); return; }
     const meta = A.GAMES[id];
     // Round length: long enough to get into flow. Free play lets you choose.
     const R = A.ROUND;
@@ -786,31 +889,23 @@
   }
 
   /**
-   * Prize week, before a mic round: the speech pack (checks the words) and the
-   * front camera (checks the lips move with the voice). False if the round closed.
+   * Contest: the front camera checks that the lips move with the voice. Asked once; without it
+   * the round still plays and earns XP, but doesn't count for the contest (said once, gently).
    */
-  let prizeSkip = { pack: 0, cam: 0 }; // "not now" answers, remembered for half an hour (workouts ask once)
-  async function prizeReady(sess) {
-    if (A.Asr.state === 'missing' && Date.now() > prizeSkip.pack) {
-      const v = await modal(`${icon('crown', '#FBBF24')}<h2 style="font-size:22px">Prize week</h2><p class="ga-note">Rounds count for the prize league when Echo can check your words. Get the speech pack first: about 36 MB, once.</p>
-        <button class="ga-btn" data-v="get" style="margin-top:14px">Get the speech pack</button><button class="ga-btn ghost" data-v="skip">Play without counting</button>`);
+  async function contestReady(sess) {
+    if (!(A.inApp && A.device.camera !== false)) { noticeOnce('nocam', 'This phone has no front camera the app can use, so rounds won\'t count for the contest. You can still play and earn XP.'); return true; }
+    if (S.settings.contestCam == null) {
+      const v = await modal(`${icon('camera', '#fff')}<h2 style="font-size:22px">Camera check for the contest</h2><p class="ga-note">To keep the contest fair, the front camera checks that your lips move with your voice while you play. Nothing is recorded or uploaded: it all stays on your phone.</p>
+        <button class="ga-btn" data-v="yes" style="margin-top:14px">Turn on the camera</button><button class="ga-btn ghost" data-v="no">Play without it</button>`);
       if (sess.closed) return false;
-      if (v === 'get') { sess.close(); setTimeout(speechPackSheet, 260); return false; }
-      if (v !== 'skip') { sess.close(); return false; }
-      prizeSkip.pack = Date.now() + 30 * 60e3;
+      if (v === 'yes') S.settings.contestCam = true; else if (v === 'no') S.settings.contestCam = false; else { sess.close(); return false; }
+      save();
+      if (!S.settings.contestCam) noticeOnce('cam', 'Rounds without the camera won\'t count for the contest. You can turn it on any time in You → Settings.');
     }
-    if (A.inApp && A.device.camera !== false && (S.settings.prizeCam || Date.now() > prizeSkip.cam)) {
-      if (!S.settings.prizeCam) {
-        const v = await modal(`${icon('camera', '#fff')}<h2 style="font-size:22px">Prize week: camera on</h2><p class="ga-note">To keep prizes fair, the front camera checks that your lips move with your voice, so recordings and AI voices can't win. It all happens on your phone: no photos, no video, nothing leaves it.</p>
-          <button class="ga-btn" data-v="yes" style="margin-top:14px">Turn on the camera</button><button class="ga-btn ghost" data-v="no">Not this round</button>`);
-        if (sess.closed) return false;
-        if (v === 'yes') { S.settings.prizeCam = true; save(); } else if (v === 'no') prizeSkip.cam = Date.now() + 30 * 60e3; else { sess.close(); return false; }
-      }
-      if (S.settings.prizeCam) {
-        sess.camera = await A.Face.start({ mouth: true });
-        if (sess.closed) { A.Face.stop(); return false; }
-        if (!sess.camera) toast('The camera didn\'t start, so this round won\'t count for the prize league.');
-      }
+    if (S.settings.contestCam) {
+      sess.camera = await A.Face.start({ mouth: true });
+      if (sess.closed) { A.Face.stop(); return false; }
+      if (!sess.camera) noticeOnce('camfail', 'The camera didn\'t start, so rounds won\'t count for the contest until it does. Check the camera permission for Unscripted.');
     }
     return true;
   }
@@ -818,14 +913,11 @@
   async function startGame(sess) {
     const mod = sess.mod;
     A.haptic('click');
-    sess.prize = prizeOn();
     if (mod.usesMic !== false) {
-      // Camera for the Living Audience (optional, asked once). Done before the
-      // mic: Android's permission dialog pauses the page, which would stop a live round.
-      if (sess.prize) {
-        // Prize week: the speech pack checks the words, the camera checks the lips.
-        if (!(await prizeReady(sess))) return;
-      } else if (mod.wantsCamera && !A.prefs.lite && A.inApp && A.device.camera !== false) {
+      // The contest camera first (it also serves the Living Audience). Done before the mic:
+      // Android's permission dialog pauses the page, which would stop a live round.
+      if (!(await contestReady(sess))) return;
+      if (!sess.camera && S.settings.contestCam !== true && mod.wantsCamera && !A.prefs.lite && A.inApp && A.device.camera !== false) {
         if (S.settings.camera == null) {
           const v = await modal(`${icon('camera', '#fff')}<h2 style="font-size:22px">Use the camera?</h2><p class="ga-note">The audience reacts when you look at them. The camera only checks which way you're facing — no photos, nothing leaves your phone.</p>
             <button class="ga-btn" data-v="yes" style="margin-top:14px">Use camera</button><button class="ga-btn ghost" data-v="no">Voice only</button>`);
@@ -1003,7 +1095,8 @@
     sess.topics = [];
     if (mod.usesMic !== false) {
       A.Voice.startRound(); A.Voice.onFrame(micFrame);
-      if (sess.prize) A.Live.start(); // lips vs voice, for the prize league
+      A.Trust.roundStart(); // the phone times the round and counts what it hears and sees
+      if (sess.camera) A.Live.start(); // lips vs voice, for the contest
       // Content checks: the phone's offline speech-to-text listens along (if the speech pack is in).
       if (A.Asr.state === 'ready') sess.asrStart = A.Asr.start(mod.asrWords ? mod.asrWords(sess.opts) : null).catch(() => false);
     }
@@ -1067,11 +1160,16 @@
     }
     sess.content = content;
     // XP
-    let xp = 10 + stars * 10;
-    if (goalMet) xp += 15;
-    if (won) xp += 60;
-    if (o.workout) xp += 5;
-    if (o.mode === 'micdrop') xp += 15;
+    // XP follows how well the round went (not just the stars), so players spread out.
+    const s2 = clamp(Number.isFinite(res.s2) ? res.s2 : stars, 0, 3.6);
+    let xp = 8 + 12 * Math.min(s2, stars + 0.99);
+    if (goalMet) xp += 12;
+    if (won) xp += 55;
+    if (o.workout) xp += 4;
+    if (o.mode === 'micdrop') xp += 12;
+    if (content && content.score != null && content.score >= 0) xp += 6 * content.score / 100;
+    if (sess.mod.usesMic !== false) xp += 4 * Math.min(1, speakSec / 90) - Math.min(6, fillers * 0.5);
+    xp = Math.round(xp);
     if (speakSec < 10 && sess.mod.usesMic !== false) xp = Math.min(xp, 10);
     xp = clamp(Math.round(xp * xpMult), 0, 150);
     const before = A.levelFromXp(S.xp);
@@ -1133,14 +1231,17 @@
       secs: Math.round((Date.now() - (sess.startedAt || Date.now())) / 1000), cv: content ? content.verdict : (sess.mod.usesMic === false ? 'na' : 'none'), cs: content && content.score != null ? content.score : -1,
       asr: heard && !heard.failed ? 1 : 0, ai: heard && heard.words ? A.Judge.aiHints(heard.words.map((x) => x.w).join(' ')) : 0 };
     if (o.mode === 'micdrop') { round.micdrop = A.dayKey(); round.grid = res.grid || ''; }
-    // Prize week: the fair-play numbers go with the round (the server decides).
-    let fair = null;
-    if (sess.prize) {
-      round.pz = 1;
-      if (sess.mod.usesMic === false) round.fv = res.fv == null ? 0 : res.fv;
-      else Object.assign(round, A.Live.summary(camOk));
-      fair = A.Judge && A.Judge.fair ? A.Judge.fair(round) : { ok: 'no', why: 'old' };
-    }
+    // Contest: the fair-play numbers go with every round; the server decides if it counts.
+    round.diff = o.diff || 1;
+    round.s2 = Math.round(Math.min(s2, stars + 0.99) * 100) / 100; // the value XP used
+    if (sess.id === 'forge') round.fv = res.fv == null ? 0 : res.fv;
+    if (sess.mod.usesMic !== false) Object.assign(round, A.Live.summary(camOk));
+    if (S.account && S.account.pid) round.acct = S.account.pid; // signed with the round: it counts for this account only
+    let fair = contestPrecheck(round);
+    const sg = await A.Trust.sign(round);
+    if (sg) round.sg = sg;
+    else if (fair.ok && A.Trust.supported()) fair = { ok: false, why: 'This phone couldn\'t sign the round.' };
+    if (sess.closed) return;
     S.history.unshift(round);
     S.history = S.history.slice(0, 30);
     S.queue.push(round);
@@ -1218,7 +1319,7 @@
       ${o.node ? `<p style="margin:10px 0 0"><span class="ga-pill" style="color:${r.goalMet || r.won ? '#86EFAC' : '#FCA5A5'}">${r.goalMet || r.won ? '✓' : '✗'} ${esc(o.node.goal)}</span></p>` : ''}
       <div class="ga-metrics">${metrics.map((m, i) => `<div class="ga-metric" style="--i:${i}"><b>${esc(m.value)}</b><small>${esc(m.label)}</small></div>`).join('')}</div>
       ${contentLine(sess, r.content)}
-      ${prizeLine(r.fair)}
+      ${contestLine(r.fair)}
       <div class="ga-xpgain"><b>+${r.xp + r.chest} XP</b><div class="ga-xpbar"><i style="width:${Math.round(r.before.into / r.before.need * 100)}%"></i></div><small style="font-weight:900">Lv ${L.level}</small></div>
       ${unlocks}
       <div class="actions">
@@ -1609,6 +1710,7 @@
     // A framed abstract print for each day's prompt (orange, black, cream).
     if (window.UXArt) {
       const kinds = window.UXArt.kinds;
+      if (window.UXArt.ensure) await window.UXArt.ensure([[kinds[md.n % kinds.length], 'md' + md.n, 300, 300], ['waves', 'mdw' + md.n, 1080, 220]]);
       g.save(); g.beginPath(); g.roundRect(700, 70, 300, 300, 30); g.clip();
       window.UXArt.paint(g, kinds[md.n % kinds.length], 'md' + md.n, 700, 70, 300, 300, { tone: md.n % 2 ? 'ember' : 'paper' });
       g.restore();
@@ -1636,7 +1738,8 @@
     let email = '';
     const stepEmail = () => {
       box.innerHTML = `${echo('happy')}<h2>Save your progress</h2><p class="ga-note">Join weekly leagues and never lose your streak. We'll email you a 6-digit code — no password.</p>
-        <input class="ga-input" id="suName" maxlength="30" placeholder="Your name" value="${esc(S.profile.name)}" autocomplete="name" />
+        <input class="ga-input" id="suName" maxlength="30" placeholder="Your full name" value="${esc(S.profile.name)}" autocomplete="name" />
+        <small class="ga-note ga-name-note">Use your correct full name. It matters if you're interested in club inductions.</small>
         <input class="ga-input" id="suEmail" type="email" inputmode="email" placeholder="Email address" autocomplete="email" />
         <div class="ga-err" id="suErr"></div><button class="ga-btn" id="suGo">Send my code</button>`;
       $('.ga-echo', box).style.cssText = 'width:70px;height:82px;margin:0 auto';
@@ -1675,7 +1778,8 @@
         const btn = $('#suVerify', box); btn.disabled = true; btn.textContent = 'Checking…';
         try {
           const r = await callFn('arenaVerify', { email, code, name: S.profile.name, avatar: S.profile.avatar, guest: { xp: S.xp, streak: S.streak.count, rounds: S.stats.rounds } });
-          S.account = { token: r.token, pid: r.player.id, email, club: !!r.player.club };
+          S.account = { token: r.token, pid: r.player.id, email, club: !!r.player.club, pub: r.player.pub || '' };
+          S.settings.hideProfile = !!r.player.hidden;
           if (r.player.xp > S.xp) S.xp = r.player.xp;
           if (r.player.name) S.profile.name = r.player.name;
           save(true);
@@ -1698,25 +1802,69 @@
   let syncTimer = 0;
   let syncing = false;
   function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 2500); }
+  /** The safe stats other members can see on your profile (never your email or rounds). */
+  function publicCard() {
+    const RANK = { c: 0, r: 1, e: 2, l: 3 };
+    const rare = Object.keys(S.cards).map((wd) => A.WORDS.find((x) => x.word === wd)).filter(Boolean)
+      .sort((a, b) => RANK[b.rarity] - RANK[a.rarity] || (S.cards[b.word] || 0) - (S.cards[a.word] || 0)).slice(0, 8).map((x) => x.word);
+    const plays = {};
+    S.history.forEach((h) => { plays[h.game] = (plays[h.game] || 0) + 1; });
+    const fav = Object.entries(plays).sort((a, b) => b[1] - a[1])[0];
+    const best = {};
+    Object.entries(S.best).forEach(([g, b]) => { if (A.GAMES[g] && b && b.score) best[g] = Math.round(b.score); });
+    return {
+      streak: S.streak.count, bestStreak: Math.max(S.streak.best || 0, S.streak.count), rounds: S.stats.rounds,
+      mins: Math.round(S.stats.speakSec / 60), words: Object.keys(S.cards).length, badges: Object.keys(S.badges), rare,
+      fav: fav ? fav[0] : '', skills: Object.fromEntries(Object.entries(S.skills).map(([k, v]) => [k, Math.round(v)])), best,
+    };
+  }
+
   async function syncNow() {
     if (!S.account || syncing || !navigator.onLine) return;
     syncing = true;
     const batch = S.queue.slice(0, 50);
     try {
+      // The phone's contest key goes with the first sync for this account (signed rounds need it).
+      if (A.Trust.supported() && !A.Trust.info) await A.Trust.key();
+      const tk = A.Trust.info && A.Trust.info.ok ? A.Trust.info : null;
+      const needReg = tk && S.trustReg[S.account.pid] !== tk.kid;
+      useTick();
       const r = await callFn('arenaSync', {
         token: S.account.token, rounds: batch,
         profile: { name: S.profile.name, avatar: S.profile.avatar },
         state: { xp: S.xp, level: A.levelFromXp(S.xp).level, streak: S.streak.count },
+        card: publicCard(),
+        trust: needReg ? { kid: tk.kid, chain: tk.chain, chal: tk.chal, dev: tk.dev, model: tk.model, sdk: tk.sdk } : undefined,
+        use: Object.fromEntries(Object.entries(S.use).sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 30)),
       });
       const ids = new Set(batch.map((b) => b.rid));
       S.queue = S.queue.filter((q) => !ids.has(q.rid));
       if (r.player) {
+        if (r.player.id) S.account.pid = r.player.id;
         S.account.club = !!r.player.club;
+        if (r.player.pub) S.account.pub = r.player.pub;
+        if (r.player.hidden != null) S.settings.hideProfile = !!r.player.hidden;
         if (r.player.xp > S.xp) S.xp = r.player.xp;
       }
       if (r.league) { const prev = S.league; S.league = r.league; leagueMood(prev, r.league); }
       if (r.boards) S.boards = r.boards;
-      S.prize = r.prize || null;
+      S.prize = null;
+      if (r.contest) {
+        const changed = JSON.stringify((S.contest || {}).cfg || null) !== JSON.stringify(r.contest.cfg || null);
+        S.contest = r.contest;
+        if (changed && !inGame()) renderHome();
+      }
+      if (r.trust && r.trust.kid) {
+        S.trustReg[S.account.pid] = r.trust.kid;
+        S.trustStatus = { ok: !!r.trust.ok, trusted: !!r.trust.trusted, why: r.trust.why || '', at: Date.now() };
+        // a key the server couldn't read: make a fresh one and try again
+        if (!r.trust.ok && ['parse', 'chain', 'kid', 'challenge'].includes(r.trust.why)) { A.Trust.reset(); delete S.trustReg[S.account.pid]; }
+      }
+      if (r.qual) {
+        Object.assign(S.qual, r.qual);
+        const ks = Object.keys(S.qual);
+        if (ks.length > 150) for (const k of ks.slice(0, ks.length - 150)) delete S.qual[k];
+      }
       S.lastSync = Date.now();
       save(true);
       openPages.forEach((p) => p.render());
@@ -1727,6 +1875,189 @@
     } finally { syncing = false; }
   }
   window.addEventListener('online', () => scheduleSync());
+
+  /* ───────────────────────── contest (always on) ───────────────────────── */
+  const CONTEST_DEFAULT = { title: 'Trial contest going on', body: '', on: true };
+  const contestCfg = () => (S.contest && S.contest.cfg) || CONTEST_DEFAULT;
+  const fmtPts = (v) => (Math.round((v || 0) * 10) / 10).toLocaleString('en-IN');
+  function contestBanner() {
+    if (!A.inApp) return '';
+    const c = contestCfg();
+    if (c.on === false) return '';
+    return `<button class="ga-card ga-contest ga-in" data-act="contesthow"><span class="ic">${icon('crown', '#FBBF24')}</span><span><b>${esc(c.title || 'Contest')}</b>${c.body ? `<small>${esc(c.body)}</small>` : ''}<small class="more">How it works ›</small></span></button>`;
+  }
+  function contestSection() {
+    if (!A.inApp || contestCfg().on === false) return '';
+    const c = S.contest || {};
+    const me = c.me;
+    const top = c.top || [];
+    const mine = !S.account ? `<button class="ga-btn sm ga-in" data-act="signup" style="margin-bottom:12px">Sign up to take part</button>`
+      : `<div class="ga-card ga-cme ga-in">${me && me.dq ? '<span><b>You\'re not on the contest list</b><small>Your rounds still earn XP and levels. Talk to the club if you think this is a mistake.</small></span>'
+        : me && me.hidden ? '<span><b>You\'re off the public list</b><small>The club keeps its own members off the contest list, so others get a chance.</small></span>'
+        : me && me.rank ? `<span class="rk">#${me.rank}</span><span><b>${fmtPts(me.pts)} points</b><small>${me.games}/7 games · ${me.q} round${me.q === 1 ? '' : 's'} counted · ${c.total || 0} in the contest</small></span>`
+        : `<span><b>No contest points yet</b><small>${me && me.q ? 'Your points appear within a few minutes.' : 'Play a round with the camera and speech checker on.'}</small></span>`}</div>`;
+    return `<div class="ga-h">Contest</div>${contestBanner()}${mine}
+      ${top.length ? `<div class="ga-rows">${top.map((r, i) => `<div class="ga-row ${r.me ? 'me' : ''} ${r.pub ? 'tap' : ''}" style="--i:${i}" ${r.pub ? `data-pub="${esc(r.pub)}"` : ''}><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span><span class="nm">${esc(r.name || 'Speaker')}${r.club ? ' ⭐' : ''}<small>${r.games}/7 games</small></span><span class="xp">${fmtPts(r.pts)}</span></div>`).join('')}</div>` : ''}`;
+  }
+  function contestSheet() {
+    const c = contestCfg();
+    const s = sheet(`<div style="text-align:center">${icon('crown', '#FBBF24', 'ga-prize-crown')}</div>
+      <h2 style="text-align:center">${esc(c.title || 'The contest')}</h2>
+      ${c.body ? `<p class="ga-note" style="text-align:center">${esc(c.body)}</p>` : ''}
+      <div class="ga-rules">
+        <div><b>🎯 Every round counts</b><small>From the day you install the app, wherever and whenever you play. You need to be signed up.</small></div>
+        <div><b>🎙️ Checked on your phone</b><small>The speech checker listens to your words and the front camera checks your lips move with your voice. Nothing is recorded or uploaded.</small></div>
+        <div><b>📈 Skill, not hours</b><small>Your points come from your best checked round in each of the 7 games, compared with everyone's, plus how well you play on average. Playing more doesn't add points; playing better does.</small></div>
+        <div><b>📍 Be on campus</b><small>You need to be on the NIT Trichy campus to win a prize.</small></div>
+        <div><b>📞 A quick live check</b><small>Before prizes are given, winners play one round on a video call with the club.</small></div>
+        <div><b>🪪 Use your real name</b><small>If you're interested in club inductions, use your correct full name here. The club will use it.</small></div>
+        <div><b>🛡️ Fair play</b><small>Changed apps, emulators, rooted phones and recordings don't count. The club's decision is final.</small></div>
+      </div>
+      <button class="ga-btn" data-ok>Got it</button>`);
+    $('[data-ok]', s.el).addEventListener('click', () => s.close());
+  }
+  /** One gentle notice, never repeated. */
+  function noticeOnce(key, text) {
+    if (S.noticed[key]) return;
+    S.noticed[key] = Date.now();
+    save();
+    setTimeout(() => toast(text, 6500), 300);
+  }
+  /** What the phone checked before sending (the server has the final say). */
+  function contestPrecheck(r) {
+    if (!A.inApp) return { ok: false, why: '' };
+    if (!A.Trust.supported()) return { ok: false, why: 'Update the app: this version can\'t sign rounds for the contest.' };
+    if (!S.account) return { ok: false, why: 'Sign up so your rounds can count.' };
+    if (r.asr !== 1) return { ok: false, why: 'The speech checker wasn\'t on.' };
+    if (r.game === 'forge') return r.fv >= 1 ? { ok: true } : { ok: false, why: 'Say each sentence out loud so the speech checker can check it.' };
+    if (r.cam !== 1) return { ok: false, why: S.settings.contestCam === false ? 'The camera check is off (turn it on in You → Settings).' : 'The camera wasn\'t on.' };
+    if (r.fc >= 0 && r.fc < 0.5) return { ok: false, why: 'Your face wasn\'t in view of the camera.' };
+    if (r.lv === 'fail') return { ok: false, why: 'Your lips didn\'t move with your voice.' };
+    if (r.cv === 'random' || r.cv === 'offscript') return { ok: false, why: 'Random words or off-script reading.' };
+    if ((r.speakSec || 0) < 8) return { ok: false, why: 'Too little speaking.' };
+    return { ok: true };
+  }
+  function contestLine(f) {
+    if (!f || !A.inApp || contestCfg().on === false) return '';
+    if (!f.ok) return f.why ? `<div class="ga-content ga-prizeline" style="--c:#FB923C"><span class="dot"></span><span><b>Doesn't count for the contest</b><small>${esc(f.why)}</small></span></div>` : '';
+    return `<div class="ga-content ga-prizeline" style="--c:#FBBF24"><span class="dot"></span><span><b>🏆 Counts for the contest</b><small>Checked on your phone. The club's server confirms it when you're online.</small></span></div>`;
+  }
+  const QUAL_SHORT = { unsigned: 'old app', acct: 'other account', camera: 'camera off', face: 'face not seen', lips: 'lips', nopack: 'no speech checker', voice: 'little speaking', words: 'few words', content: 'random words', unlocked: 'phone unlocked', rooted: 'rooted phone', emulator: 'emulator', clock: 'clock changed', forge: 'not spoken' };
+  function qualTag(h) {
+    const q = S.qual[h.rid];
+    if (!q) return '';
+    return q.q ? ' · <span style="color:#FBBF24">🏆 counted</span>' : ` · <span style="color:var(--low)">not counted${q.why && q.why[0] && QUAL_SHORT[q.why[0]] ? ' (' + QUAL_SHORT[q.why[0]] + ')' : ''}</span>`;
+  }
+  function trustText() {
+    if (!A.Trust.supported()) return 'Update the app to take part in the contest.';
+    if (!S.account) return 'Sign up so your rounds can count.';
+    const t = S.trustStatus;
+    if (!t) return 'Getting ready (finishes when you\'re online).';
+    if (t.ok && t.trusted) return 'Ready ✓ Your rounds are signed by this phone\'s secure chip.';
+    const map = {
+      unlocked: 'This phone\'s bootloader is unlocked or its software was changed, so rounds won\'t count.',
+      software: 'This phone has no secure chip for the contest, so rounds won\'t count.',
+      signature: 'This isn\'t the official app. Install it from the club\'s link.',
+      revoked: 'Google has blocked this phone\'s key, so rounds won\'t count.',
+      root: 'This phone\'s key isn\'t certified by Google, so rounds won\'t count.',
+    };
+    return map[t.why] || 'This phone couldn\'t be checked yet. It tries again on the next sync.';
+  }
+  /** The speech checker is required: a full-screen step before playing. */
+  let gateEl = null;
+  function packGate() {
+    if (gateEl || !A.inApp) return;
+    gateEl = document.createElement('div');
+    gateEl.className = 'ga-gate';
+    gateEl.innerHTML = `<div class="ga-gate-in">${echo('happy')}
+      <h2>One quick download</h2>
+      <p class="ga-note">The Arena needs Echo's <b style="color:var(--text)">speech checker</b> (about 36 MB, once). It checks what you say, on your phone, and the contest depends on it. Nothing you say is recorded or uploaded.</p>
+      <div class="ga-pack"><div class="bar"><i style="width:0%"></i></div><small data-p>Not downloaded yet</small></div>
+      <button class="ga-btn" data-get>Download the speech checker</button>
+      <button class="ga-link" data-leave>Leave the Arena</button></div>`;
+    document.body.appendChild(gateEl);
+    $('.ga-echo', gateEl).style.cssText = 'width:110px;height:128px;margin:0 auto';
+    const bar = $('.ga-pack i', gateEl), label = $('[data-p]', gateEl), get = $('[data-get]', gateEl);
+    const mb = (b) => (b / 1048576).toFixed(0);
+    const go = () => {
+      get.disabled = true; get.textContent = 'Downloading…';
+      A.haptic('click');
+      A.Asr.download((m) => {
+        if (m.state === 'downloading') { bar.style.width = Math.min(99, m.got / Math.max(1, m.total) * 100).toFixed(1) + '%'; label.textContent = `${mb(m.got)} / ${mb(m.total)} MB`; }
+        else if (m.state === 'unpacking') { bar.style.width = '99%'; label.textContent = 'Unpacking…'; }
+        else if (m.state === 'ready') {
+          bar.style.width = '100%'; label.textContent = 'Installed ✓';
+          A.sfx.levelUp(); A.haptic('success');
+          setTimeout(() => { if (gateEl) { gateEl.remove(); gateEl = null; } toast('Speech checker ready. Have fun!'); renderAll(); }, 700);
+        } else if (m.state === 'error') {
+          label.textContent = m.error === 'space' ? 'Not enough free space on the phone. Free up about 100 MB and try again.' : 'Couldn\'t download it. Check the internet and try again.';
+          get.disabled = false; get.textContent = 'Try again';
+        }
+      });
+    };
+    get.addEventListener('click', go);
+    if (A.Asr.state === 'downloading') go();
+    $('[data-leave]', gateEl).addEventListener('click', () => { if (history.length > 1) history.back(); else location.replace('/'); });
+  }
+  function feedbackSheet() {
+    let rating = 0;
+    const s = sheet(`<h2 style="text-align:center">Tell the club what you think</h2><p class="ga-note" style="text-align:center">The club reads every message.</p>
+      <div class="ga-rate">${['😞', '😕', '🙂', '😀', '🤩'].map((e, i) => `<button type="button" data-r="${i + 1}" aria-label="${i + 1} of 5">${e}</button>`).join('')}</div>
+      <textarea class="ga-input ga-fb" maxlength="2000" placeholder="What do you like? What should we change?"></textarea>
+      <button class="ga-btn" data-send>Send</button>`);
+    s.el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-r]');
+      if (!b) return;
+      rating = +b.dataset.r;
+      s.el.querySelectorAll('[data-r]').forEach((x) => x.classList.toggle('on', +x.dataset.r <= rating));
+      A.haptic('click');
+    });
+    const send = $('[data-send]', s.el);
+    send.addEventListener('click', async () => {
+      const text = $('.ga-fb', s.el).value.trim();
+      if (!text && !rating) { toast('Pick a face or write a few words.'); return; }
+      send.disabled = true; send.textContent = 'Sending…';
+      try {
+        await callFn('arenaFeedback', { token: S.account ? S.account.token : '', text, rating, ctx: 'you', ver: A.device.version || '' });
+        toast('Thanks! Sent to the club.'); s.close();
+      } catch (_) { toast('Couldn\'t send it. Check your connection.'); send.disabled = false; send.textContent = 'Send'; }
+    });
+  }
+  function renameSheet() {
+    const s = sheet(`<h2>Your name</h2><p class="ga-note">Use your correct full name. It matters if you're interested in club inductions.</p>
+      <input class="ga-input" id="rnName" maxlength="30" placeholder="Your full name" value="${esc(S.profile.name)}" autocomplete="name" />
+      <button class="ga-btn" data-save style="margin-top:12px">Save</button>`);
+    $('[data-save]', s.el).addEventListener('click', () => {
+      const name = $('#rnName', s.el).value.trim();
+      if (name.length < 2) { toast('Type your name.'); return; }
+      S.profile.name = name; save(); s.close(); renderAll(); scheduleSync(); toast('Saved.');
+    });
+  }
+  /* Time spent in the Arena per day (club admins see it next to your rounds). */
+  let useAt = 0;
+  function useTick() {
+    const now = Date.now();
+    if (useAt && document.visibilityState === 'visible') {
+      const d = A.dayKey();
+      const u = S.use[d] || (S.use[d] = [0, 0]);
+      u[0] += Math.min(90, Math.max(0, Math.round((now - useAt) / 1000)));
+    }
+    useAt = document.visibilityState === 'visible' ? now : 0;
+  }
+  function useStart() {
+    const d = A.dayKey();
+    (S.use[d] = S.use[d] || [0, 0])[1]++;
+    const days = Object.keys(S.use).sort();
+    for (const k of days.slice(0, Math.max(0, days.length - 40))) delete S.use[k];
+    useAt = Date.now();
+    setInterval(() => { useTick(); save(); }, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (Date.now() - (S.useHid || 0) > 30 * 60e3) { const k = A.dayKey(); (S.use[k] = S.use[k] || [0, 0])[1]++; }
+        useAt = Date.now();
+      } else { useTick(); S.useHid = Date.now(); save(); }
+    });
+  }
 
   /* ───────────────────────── misc sheets ───────────────────────── */
   function streakSheet() {
@@ -1808,8 +2139,9 @@
 
   /* ───────────────────────── events ───────────────────────── */
   document.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-tab],[data-tab-go],[data-act],[data-game],[data-node],[data-chapter],[data-set],[data-seg] button,[data-skill]');
+    const t = e.target.closest('[data-tab],[data-tab-go],[data-act],[data-game],[data-node],[data-chapter],[data-set],[data-seg] button,[data-skill],[data-pub]');
     if (!t) return;
+    if (t.dataset.pub) { if (!S.account) return; A.haptic('tick'); page('speaker', { pub: t.dataset.pub }); return; }
     if (t.dataset.tab || t.dataset.tabGo) { A.haptic('tick'); showTab(t.dataset.tab || t.dataset.tabGo); return; }
     if (t.dataset.game) { A.haptic('click'); runGame(t.dataset.game, { mode: 'free', diff: 1 }); return; }
     if (t.dataset.node) { A.haptic('click'); openNode(t.dataset.node); return; }
@@ -1842,7 +2174,21 @@
       case 'avatar': avatarSheet(); break;
       case 'cards': cardsSheet(); break;
       case 'speechpack': speechPackSheet(); break;
-      case 'prizehow': prizeSheet(); break;
+      case 'prizehow': case 'contesthow': contestSheet(); break;
+      case 'feedback': feedbackSheet(); break;
+      case 'rename': renameSheet(); break;
+      case 'people': page('people'); break;
+      case 'myprofile': if (S.account && S.account.pub) page('speaker', { pub: S.account.pub }); else toast('Play a round and sync first.'); break;
+      case 'privacy': {
+        if (!S.account) break;
+        const hide = !S.settings.hideProfile;
+        t.classList.toggle('on', !hide);
+        callFn('arenaPeople', { token: S.account.token, action: 'privacy', hidden: hide })
+          .then(() => { S.settings.hideProfile = hide; save(); peopleCache.clear(); toast(hide ? 'You\'re hidden from member search.' : 'Other members can find you now.'); })
+          .catch(() => { t.classList.toggle('on', hide); toast('Couldn\'t change it. Check your connection.'); });
+        A.haptic('click');
+        break;
+      }
       case 'join-club': location.href = '/'; break;
       default: break;
     }
@@ -1883,14 +2229,14 @@
     A.send('ready');
     await A.loadDevice();
     applyPrefs();
-    // Speech pack (content checks): offer it once to people who don't have it yet.
-    // Not awaited: an older app never answers, and nothing below should wait for that.
+    // The speech checker is required (the contest depends on it). Not awaited: an older app never answers.
     A.Asr.status().then(() => {
-      if (A.Asr.state === 'missing' && !S.asrAsked) {
-        S.asrAsked = Date.now(); save();
-        setTimeout(() => { if (!inGame() && !document.querySelector('.ga-sheet-wrap, .ga-cine')) speechPackSheet(); }, 2200);
-      }
+      if (A.Asr.state === 'missing' || A.Asr.state === 'downloading') packGate();
+      else if (A.Asr.state === 'unsupported') noticeOnce('nopack', 'This phone can\'t run the speech checker, so rounds won\'t count for the contest. You can still play and earn XP.');
     });
+    // The phone's contest key (made once, in the phone's secure hardware).
+    if (A.Trust.supported()) A.Trust.key().then((k) => { if (k && k.ok && S.account && S.trustReg[S.account.pid] !== k.kid) scheduleSync(); });
+    useStart();
     if (pendingToasts.length) setTimeout(() => toast(pendingToasts.shift()), 800);
     if (S.account && Date.now() - S.lastSync > 5 * 60000) setTimeout(syncNow, 1500);
     const q = new URLSearchParams(location.search);

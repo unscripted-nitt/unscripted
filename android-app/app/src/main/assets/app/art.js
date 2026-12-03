@@ -1,5 +1,12 @@
 /*
- * Unscripted art: monochrome abstract compositions in orange, black and cream.
+ * Unscripted art.
+ *
+ * Version 2 (app versions with assets/app/img/art): hand-painted-style pictures in the manner of
+ * cubist stained-glass portraits, palette-knife figures, a flat acrylic sunset and geometric
+ * abstracts (img/art/<name>-<tall|wide|stall|swide>.webp, listed in img/art/index.js).
+ * Older apps don't have those files, so they keep the drawn compositions below.
+ *
+ * Drawn fallback: monochrome abstract compositions in orange, black and cream.
  *
  * In the spirit of mid-century hard-edge painting (one big curve squeezing the
  * ground to the edge), Bauhaus geometry (arches, circles, grids), nested-square
@@ -254,7 +261,7 @@
   }
 
   const cache = new Map();
-  function url(kind, seed, opts = {}) {
+  function urlDrawn(kind, seed, opts = {}) {
     const key = `${kind}|${seed}|${opts.w}|${opts.h}|${opts.tone}|${opts.grain}|${opts.quiet}`;
     if (!cache.has(key)) cache.set(key, `url("data:image/svg+xml,${encodeURIComponent(svg(kind, seed, opts))}")`);
     return cache.get(key);
@@ -274,7 +281,7 @@
   }
 
   /** Paints the same composition on a canvas (share images). */
-  function paint(ctx, kind, seed, x, y, w, h, opts = {}) {
+  function paintDrawn(ctx, kind, seed, x, y, w, h, opts = {}) {
     const sc = scene(kind, seed, w, h, opts.tone, opts.quiet);
     ctx.save();
     ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
@@ -302,5 +309,74 @@
     el.style.setProperty('--art', url(kind, seed, { ...opts, w, h }));
   }
 
-  window.UXArt = { svg, url, paint, apply, kinds: KINDS, colors: C, hash };
+  /* ───── paintings (v2) ───── */
+  const IMG = window.UX_ART && window.UX_ART.works ? window.UX_ART : null;
+  // Which paintings suit each of the old composition names (faces, figures, nature, abstract).
+  const FAM = {
+    curve: ['curves', 'sunset', 'teal', 'serene', 'garden'],
+    arches: ['muse', 'garden', 'serene', 'duo', 'hat'],
+    orbit: ['pinwheel', 'curves', 'mosaic', 'garden', 'sunset'],
+    nest: ['mosaic', 'pinwheel', 'carnival', 'duo'],
+    cutout: ['profile', 'carnival', 'hat', 'dancer', 'teal'],
+    grid: ['carnival', 'pinwheel', 'mosaic', 'curves'],
+    split: ['serene', 'duo', 'teal', 'profile', 'muse'],
+    waves: ['sunset', 'curves', 'dancer', 'garden', 'carnival'],
+    halo: ['muse', 'dancer', 'hat', 'serene', 'sunset'],
+  };
+  function pickArt(kind, seed, w = 400, h = 240) {
+    const names = Object.keys(IMG.works);
+    const fam = (FAM[kind] || names).filter((n) => IMG.works[n]);
+    const list = fam.length ? fam : names;
+    const name = list[hash(`${kind}:${seed}`) % list.length];
+    const tall = h > w * 1.05, small = Math.max(w, h) * Math.min(window.devicePixelRatio || 1, 2) <= 760;
+    const focus = IMG.works[name][tall ? 0 : 1] || [0.5, 0.5];
+    return { name, src: `/app/img/art/${name}-${small ? 's' : ''}${tall ? 'tall' : 'wide'}.webp`, focus };
+  }
+  const imgs = new Map();
+  function load(src) {
+    let e = imgs.get(src);
+    if (!e) {
+      e = { img: new Image(), ok: false };
+      e.done = new Promise((res) => {
+        e.img.onload = () => { e.ok = true; res(true); };
+        e.img.onerror = () => res(false);
+      });
+      e.img.decoding = 'async';
+      e.img.src = src;
+      imgs.set(src, e);
+    }
+    return e;
+  }
+  function url(kind, seed, opts = {}) {
+    if (!IMG) return urlDrawn(kind, seed, opts);
+    return `url("${pickArt(kind, seed, opts.w || 400, opts.h || 240).src}")`;
+  }
+  /** Draws a painting to cover the box (keeping its focus in view), or the drawn composition. */
+  function paint(ctx, kind, seed, x, y, w, h, opts = {}) {
+    if (IMG) {
+      const p = pickArt(kind, seed, w, h), e = load(p.src);
+      if (e.ok) {
+        const iw = e.img.naturalWidth, ih = e.img.naturalHeight, k = Math.max(w / iw, h / ih);
+        const sw = w / k, sh = h / k;
+        const sx = Math.max(0, Math.min(iw - sw, p.focus[0] * iw - sw / 2)), sy = Math.max(0, Math.min(ih - sh, p.focus[1] * ih - sh / 2));
+        ctx.save();
+        ctx.globalAlpha = opts.alpha != null ? opts.alpha : 1;
+        ctx.drawImage(e.img, sx, sy, sw, sh, x, y, w, h);
+        ctx.restore();
+        return;
+      }
+    }
+    paintDrawn(ctx, kind, seed, x, y, w, h, opts);
+  }
+  /** Loads the paintings that paint() will need: [[kind, seed, w, h], …]. Resolves within ms. */
+  function ensure(list, ms = 1500) {
+    if (!IMG) return Promise.resolve(false);
+    const all = Promise.all(list.map(([k, s, w, h]) => load(pickArt(k, s, w, h).src).done));
+    return Promise.race([all, new Promise((res) => setTimeout(() => res(false), ms))]);
+  }
+  /** True when paint() will draw the painting for this box right away (or there are no paintings). */
+  function ready(kind, seed, w, h) { return !IMG || load(pickArt(kind, seed, w, h).src).ok; }
+  if (IMG) document.documentElement.classList.add('ux-art2');
+
+  window.UXArt = { svg, url, paint, paintDrawn, apply, ensure, ready, pick: IMG ? pickArt : null, images: !!IMG, kinds: KINDS, colors: C, hash };
 })();

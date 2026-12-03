@@ -93,6 +93,33 @@
   };
   A.isLite = (setting) => setting === 'on' || (setting !== 'off' && (A.device.lowRam || A.device.powerSave));
 
+  /* ───────────────────────── contest fair play (ArenaTrust.java) ─────────────────────────
+   * The phone's secure hardware signs each finished round together with what the phone measured
+   * itself (audio, words heard, camera frames, clocks). Only app versions that report
+   * device.trust can do this; older ones skip it (their rounds don't count for the contest). */
+  A.Trust = {
+    info: null,
+    supported: () => !!(A.inApp && A.device.trust),
+    /** { ok, kid, chain[], chal, dev, sdk, model } or null. Makes the key the first time (up to a few seconds). */
+    async key() {
+      if (!this.supported()) return null;
+      if (this.info && this.info.ok) return this.info;
+      const r = await A.call('trustKey', {}, 9000);
+      if (r && r.ok) this.info = r;
+      return r;
+    },
+    /** The server didn't accept the key: make a new one next time. */
+    reset() { this.info = null; if (this.supported()) A.send('trustReset'); },
+    roundStart() { if (this.supported()) A.send('trustRound'); },
+    /** Signs a round: { p: payload text, s: signature, k: key id } or null. */
+    async sign(round) {
+      if (!this.supported()) return null;
+      const clean = JSON.parse(JSON.stringify(round, (k, v) => (typeof v === 'number' && !Number.isFinite(v) ? 0 : v)));
+      const r = await A.call('trustSign', { round: JSON.stringify(clean) }, 6000);
+      return r && r.ok ? { p: r.p, s: r.s, k: r.k } : null;
+    },
+  };
+
   /* ───────────────────────── haptics ───────────────────────── */
 
   A.prefs = { haptics: true, sound: true, lite: false };

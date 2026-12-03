@@ -279,6 +279,7 @@
         api.end({
           content: A.Judge ? A.Judge.reading(S.checked, S.onScript) : null,
           score: S.score, stars, goalMet, perfectPauses: S.perfect,
+          s2: S.judged < 3 ? Math.min(1, A.cstar(acc, [40, 65, 85])) : A.cstar(acc, [40, 65, 85]),
           metrics: [{ label: 'perfect pauses', value: S.perfect }, { label: 'pause accuracy', value: acc + '%' }, { label: 'best combo', value: '×' + S.best }],
           skills: { pauses: acc / 100, pace: A.clamp(hits / Math.max(3, total), 0, 1) },
           moments: S.moments.slice(0, 5),
@@ -358,6 +359,7 @@
       const v = api.voice.summary() || {};
       api.end({
         score: Math.max(0, Math.round(1000 - off * 120)), stars, win, goalMet: win,
+        s2: Math.max(0, Math.min(3.5, 4 - off)),
         scoreLabel: `YOU STOPPED AT ${end.toFixed(1)} S`,
         metrics: [{ label: 'finished at', value: end.toFixed(1) + ' s' }, { label: 'off by', value: off.toFixed(1) + ' s' }, { label: 'fillers', value: (v.fillers || []).length }],
         skills: { impromptu: A.clamp(1 - off / 10, 0, 1), pauses: A.clamp(1 - off / 8, 0, 1) },

@@ -28,6 +28,7 @@
     share: ICON('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>'),
     poll: ICON('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
     crown: ICON('<path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z"/><path d="M5 19h14"/>'),
+    people: ICON('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/>'),
   };
 
   /* ───────────────────────── share cards (1080×1920 canvas) ───────────────────────── */
@@ -52,6 +53,7 @@
     if (window.UXArt) {
       const kinds = ['arches', 'curve', 'orbit', 'cutout', 'split', 'nest', 'waves'];
       const seed = Date.now() % 997;
+      if (window.UXArt.ensure) await window.UXArt.ensure([[kinds[seed % kinds.length], seed, 900, 250], ['waves', seed + 1, 1080, 220]]);
       ctx.save();
       ctx.beginPath(); ctx.roundRect(90, 262, 900, 250, 34); ctx.clip();
       window.UXArt.paint(ctx, kinds[seed % kinds.length], seed, 90, 262, 900, 250, { tone: seed % 3 === 0 ? 'paper' : seed % 3 === 1 ? 'ember' : 'ink' });
@@ -761,10 +763,11 @@
     }
   }
 
-  /* ───────────────────────── Arena prize check (admins) ───────────────────────── */
-  // Prize weeks for the Arena's leagues: turn them on or off, look over the top
-  // speakers' fair-play numbers, verify or disqualify. Talks to two Cloud
-  // Functions with the admin's own sign-in (they check the admin role).
+  /* ───────────────────────── Arena admin pages ───────────────────────── */
+  // Arena contest (the message on every phone, the official app, standings, feedback) and
+  // Arena players (every player's time, patterns, rounds and red flags; hide, disqualify,
+  // video check). They call the arenaAdmin Cloud Function with the admin's own sign-in,
+  // and the function checks the admin role.
 
   const FN = 'https://asia-south1-unscripted-website.cloudfunctions.net/';
   async function callable(name, data) {
@@ -777,113 +780,244 @@
     if (!res.ok || j.error) { const e = new Error((j.error && j.error.message) || 'Server error'); e.status = j.error && j.error.status; throw e; }
     return j.result;
   }
-  const RISK = { clean: ['Looks fair', '#16A34A'], check: ['Worth a check', '#D97706'], suspicious: ['Suspicious', '#DC2626'], none: ['No rounds yet', '#8A8178'] };
-  const WHY = { lips: 'lips didn\'t move with the voice', camera: 'camera off', face: 'face not in view', content: 'random words or off script', pack: 'no speech pack', forge: 'Word Forge not said aloud', old: 'old app version' };
-  const NOTE = { lips: 'weak lip match', ai: 'chatbot-style phrases', looking: 'looking away while speaking', content: 'off topic or unclear' };
-  const FLAG = { overlap: 'overlapping rounds', rate: 'over 40 rounds an hour', short: 'very short rounds', cap: 'more XP than the round length allows' };
-  const GAME = { audience: 'Living Audience', flight: 'Flight', pause: 'Pause', mines: 'Filler Mines', racer: 'Pace Racer', hotseat: 'Hot Seat', forge: 'Word Forge' };
-  const pzTime = (ms) => new Date(ms).toLocaleString('en-IN', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  const GAME = { audience: 'Living Audience', flight: 'Voice Flight', pause: 'Pause Rhythm', mines: 'Filler Minefield', racer: 'Pace Racer', hotseat: 'Hot Seat', forge: 'Word Forge' };
+  const ISTZ = { timeZone: 'Asia/Kolkata' };
+  const adTime = (ms) => (ms ? new Date(ms).toLocaleString('en-IN', { ...ISTZ, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—');
+  const adDate = (ms) => (ms ? new Date(ms).toLocaleDateString('en-IN', { ...ISTZ, day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+  const ago = (ms) => {
+    if (!ms) return 'never';
+    const m = Math.round((Date.now() - ms) / 60000);
+    return m < 2 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+  };
+  const dur = (secs) => {
+    secs = Math.round(secs || 0);
+    if (secs < 60) return `${secs} s`;
+    const m = Math.round(secs / 60);
+    return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+  };
+  const pts = (v) => (Math.round((v || 0) * 10) / 10).toLocaleString('en-IN');
+  const TRUST = {
+    trusted: ['Phone ready ✓', '#16A34A', 'Rounds are signed by the phone\'s secure chip, official app, locked software.'],
+    unlocked: ['Unlocked phone', '#D97706', 'Bootloader unlocked or software changed: rounds don\'t count.'],
+    modified: ['Changed app', '#DC2626', 'Not the official app (another signing key): rounds don\'t count.'],
+    nohw: ['No secure chip', '#D97706', 'The phone has no hardware key: rounds don\'t count.'],
+    bad: ['Key problem', '#DC2626', 'The phone\'s key failed Google\'s checks.'],
+    none: ['Not set up', '#8A8178', 'No contest key yet: an older app, or they haven\'t synced.'],
+  };
+  const LEVEL = { high: '#DC2626', medium: '#D97706', low: '#8A8178' };
+  const wait = (t) => `<div class="ux-pz-wait"><span></span>${esc(t)}</div>`;
+  function adFail(root, e, retry, what) {
+    root.innerHTML = `<p class="ux-note">${esc(e.status === 'PERMISSION_DENIED' ? `Only club admins can open ${what}.` : 'Couldn\'t load it. Check your connection and try again.')}</p><button class="ux-btn" type="button" data-retry>Try again</button>`;
+    $('[data-retry]', root).addEventListener('click', retry);
+  }
+  const fbHtml = (f) => `<div class="ux-ad-fbi"><b>${'★'.repeat(f.rating || 0)}${'☆'.repeat(5 - (f.rating || 0))}</b> <small>${esc(f.name || (f.pid ? 'Player' : 'Guest'))} · ${adTime(f.at)}</small>${f.text ? `<p>${esc(f.text)}</p>` : ''}</div>`;
 
-  async function prizeCheck() {
-    let which = 'this';
-    let data = null;
-    const s = sheet('<div class="ux-pz" data-root></div>', { title: 'Arena prize check', full: true });
+  /* ───────── Arena contest (admins): the message on everyone's phone, the official app ───────── */
+  async function contestAdmin() {
+    const s = sheet('<div class="ux-ad" data-root></div>', { title: 'Arena contest', full: true });
     const root = $('[data-root]', s.body);
-
+    let data = null;
     async function load() {
-      root.innerHTML = '<div class="ux-pz-wait"><span></span>Loading the leagues…</div>';
-      try { data = await callable('arenaPrizeReport', { week: which }); render(); } catch (e) {
-        root.innerHTML = `<p class="ux-note">${esc(e.status === 'PERMISSION_DENIED' ? 'Only club admins can open Prize check.' : 'Couldn\'t load it. Check your connection and try again.')}</p><button class="ux-btn ux-btn-ghost" type="button" data-retry>Try again</button>`;
-        $('[data-retry]', root).addEventListener('click', load);
-      }
+      root.innerHTML = wait('Loading the contest…');
+      try { data = await callable('arenaAdmin', { action: 'overview' }); render(); } catch (e) { adFail(root, e, load, 'the contest page'); }
     }
-
-    function row(r, i) {
-      const [label, color] = RISK[r.sum.risk] || RISK.none;
-      const m = r.mark;
-      const cam = r.sum.rounds ? Math.round(r.sum.cam / r.sum.rounds * 100) : 0;
-      return `<div class="ux-pz-row" data-i="${i}">
-        <button class="ux-pz-top" type="button" data-open><span class="rk">${i + 1}</span><span class="av">${esc(r.avatar || '🙂')}</span>
-          <span class="nm"><b>${esc(r.name)}${r.club ? ' ⭐' : ''}</b><small>${esc((data.tiers || [])[r.tier] || '')} · ${r.sum.rounds} rounds · ${r.sum.counted} counted${r.sum.rounds ? ` · camera ${cam}%` : ''}</small></span>
-          <span class="xp">${r.xp}<small>XP</small></span></button>
-        <div class="ux-pz-pills"><span class="ux-pz-pill" style="--c:${color}">${label}</span>${m ? `<span class="ux-pz-pill" style="--c:${m.s === 'dq' ? '#DC2626' : '#16A34A'}">${m.s === 'dq' ? 'Disqualified' : 'Verified'}${m.byName ? ' · ' + esc(m.byName) : ''}</span>` : r.dq ? '<span class="ux-pz-pill" style="--c:#DC2626">Disqualified</span>' : ''}</div>
-        <div class="ux-pz-more" hidden></div></div>`;
-    }
-    function details(r) {
-      const S = r.sum;
-      const list = (obj, names) => Object.entries(obj).map(([k, n]) => `<li>${esc(names[k] || k)} <b>× ${n}</b></li>`).join('');
-      const line = (x) => {
-        const st = x.ok === 'no' ? ['✕', '#DC2626', WHY[x.why] || x.why] : x.ok === 'rv' ? ['!', '#D97706', String(x.why || '').split(',').map((k) => NOTE[k] || k).join(', ')] : x.ok === 'ok' ? ['✓', '#16A34A', ''] : ['·', '#8A8178', 'before the prize week'];
-        const bits = [st[2], x.f ? FLAG[x.f] : '', x.cv && x.cv !== 'na' && x.cv !== 'none' ? 'content: ' + x.cv : '', x.ls >= 0 ? 'lip match ' + Math.round(x.ls * 100) : ''].filter(Boolean).join(' · ');
-        return `<div class="ux-pz-round"><i style="--c:${st[1]}">${st[0]}</i><span><b>${esc(GAME[x.g] || x.g)}</b> · ${x.lx}${x.lx !== x.x ? ' of ' + x.x : ''} XP · ${esc(pzTime(x.at))}${bits ? `<small>${esc(bits)}</small>` : ''}</span></div>`;
-      };
-      return `<p class="ux-pz-mail">${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a> · ` : ''}Level ${r.level} · ${S.days} day${S.days === 1 ? '' : 's'} played · ${S.speakMin} min speaking</p>
-        <div class="ux-pz-stats"><div><b>${S.fc >= 0 ? Math.round(S.fc * 100) + '%' : '—'}</b><small>face in view</small></div><div><b>${S.ls >= 0 ? Math.round(S.ls * 100) : '—'}</b><small>lip match (of 100)</small></div><div><b>${S.counted}/${S.rounds}</b><small>rounds counted</small></div></div>
-        ${Object.keys(S.notCounted).length ? `<h5>Not counted</h5><ul>${list(S.notCounted, WHY)}</ul>` : ''}
-        ${Object.keys(S.notes).length ? `<h5>Worth a look</h5><ul>${list(S.notes, NOTE)}</ul>` : ''}
-        ${Object.keys(S.flags).length ? `<h5>Timing</h5><ul>${list(S.flags, FLAG)}</ul>` : ''}
-        ${r.recent.length ? `<h5>Recent rounds</h5><div class="ux-pz-rounds">${r.recent.slice(0, 15).map(line).join('')}</div>` : ''}
-        <div class="ux-pz-acts"><button class="ux-btn" type="button" data-mark="ok">Verified ✓</button><button class="ux-btn ux-btn-ghost ux-pz-dq" type="button" data-mark="dq">Disqualify</button></div>
-        ${r.mark || r.dq ? '<button class="ux-link" type="button" data-mark="">Clear the mark</button>' : ''}`;
-    }
-
     function render() {
-      const d = data, pz = d.prize || {};
-      const since = pz.on && pz.since ? new Date(pz.since).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : '';
-      root.innerHTML = `<div class="ux-pz-mode ${pz.on ? 'on' : ''}">
-          <b>${pz.on ? '🏆 Prize week is on' : 'Prize week is off'}</b>
-          <small>${pz.on ? `Since ${esc(since)}. League points only come from rounds that pass the fair-play checks, up to ${pz.dayCap} a day.` : 'Turn it on for weeks with prizes. Rounds then count for the league only with the camera on and the speech pack in.'}</small>
-          ${pz.on ? `<label class="ux-field"><span>League XP a day</span><select data-cap>${[300, 500, 800, 1200].map((v) => `<option value="${v}" ${v === pz.dayCap ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}
-          <button class="ux-btn ${pz.on ? 'ux-btn-ghost' : ''}" type="button" data-mode>${pz.on ? 'Turn off prize week' : 'Turn on prize week'}</button></div>
-        <details class="ux-pz-how"><summary>What gets checked</summary><ul>
-          <li><b>Lips move with the voice.</b> The front camera checks on the phone, so a recording or an AI voice from another device doesn't count.</li>
-          <li><b>Real sentences.</b> The offline speech pack checks that the words make sense, on the topic or the script.</li>
-          <li><b>Possible timing.</b> Rounds can't overlap, there are at most 40 an hour, and XP has to fit the round's length.</li>
-          <li><b>Hints for you.</b> Chatbot-style phrases, or looking away while speaking (reading from another screen?).</li></ul>
-          <p>This stops most cheating, but the app's code is public, so a determined programmer could fake what the app reports. Before giving prizes, watch the top speakers play one round live.</p></details>
-        <div class="ux-chips"><button class="ux-chip ${which === 'this' ? 'on' : ''}" type="button" data-w="this">This week</button><button class="ux-chip ${which === 'last' ? 'on' : ''}" type="button" data-w="last">Last week</button></div>
-        <h4 class="ux-sub">Top speakers · ${d.players} in the leagues</h4>
-        ${d.rows.length ? d.rows.map(row).join('') : '<p class="ux-note">No league rounds yet.</p>'}`;
+      const c = data.cfg || {}, st = data.stats || {};
+      const pinned = data.sigs || [];
+      const seen = Object.entries(data.sigSeen || {}).sort((a, b) => b[1] - a[1]);
+      const short = (x) => `${esc(x.slice(0, 12))}…${esc(x.slice(-6))}`;
+      root.innerHTML = `
+        <div class="ux-ad-stats">${[['Players', st.players], ['Active today', st.activeToday], ['Active this week', st.activeWeek], ['Rounds today', st.roundsToday], ['Rounds counted', st.qualifying], ['On the contest list', st.ranked], ['Phones ready', st.trusted]].map(([l, v]) => `<div><b>${v || 0}</b><small>${l}</small></div>`).join('')}</div>
+        <h3 class="ux-ad-h">Message on everyone's phone</h3>
+        <div class="ux-ad-card">
+          <label class="ux-ad-lbl">Title</label><input class="ux-input" data-title maxlength="80" value="${esc(c.title || '')}" placeholder="Trial contest going on">
+          <label class="ux-ad-lbl">Details: prize amount, dates, anything else</label><textarea class="ux-input" data-body maxlength="800" rows="4" placeholder="For example: Top 3 on the contest list win ₹2,000, ₹1,000 and ₹500. Ends 31 December.">${esc(c.body || '')}</textarea>
+          <label class="ux-ad-row"><input type="checkbox" data-on ${c.on !== false ? 'checked' : ''}> Show the contest in the Arena</label>
+          <div class="ux-ad-preview"><small>Preview</small><div class="pv"><span class="cr">👑</span><span><b data-pvt></b><em data-pvb></em><i>How it works ›</i></span></div></div>
+          <p class="ux-note">The Arena always adds the fixed rules under "How it works": rounds are checked on the phone, skill not hours, be on the NIT Trichy campus to win, a live video check for winners, and use your real name for club inductions.</p>
+          <button class="ux-btn" type="button" data-save>Save message</button>
+        </div>
+        <h3 class="ux-ad-h">Official app</h3>
+        <div class="ux-ad-card ${pinned.length ? '' : 'warn'}">
+          ${pinned.length ? `<p>Rounds only count from the app signed with:</p>${pinned.map((x) => `<div class="ux-ad-sig"><code>${short(x)}</code><b>official ✓</b><button class="ux-link" type="button" data-unpin="${x}">Remove</button></div>`).join('')}`
+            : '<p><b>Not set yet.</b> Until you set it, a changed copy of the app could still count. Open this page in the official app on your phone (installed from the club\'s link) and tap the button below.</p>'}
+          <button class="ux-btn ${pinned.length ? 'ux-btn-ghost' : ''}" type="button" data-mine>Use this phone's app as the official one</button>
+          ${seen.length ? `<p class="ux-note" style="margin-top:14px">App signatures on players' phones:</p>${seen.map(([x, n]) => `<div class="ux-ad-sig"><code>${short(x)}</code><span>${n} player${n === 1 ? '' : 's'}</span>${pinned.includes(x) ? '<b>official ✓</b>' : `<button class="ux-link" type="button" data-pin="${x}">Mark official</button>`}</div>`).join('')}` : ''}
+        </div>
+        <h3 class="ux-ad-h">Before you pay a winner</h3>
+        <div class="ux-ad-card"><p>Open <b>Arena players</b>, check the top players' red flags, then play one round with each winner on a WhatsApp video call. Mark "Video check done" on their page. Winners must be on the NIT Trichy campus.</p>
+          <button class="ux-btn ux-btn-ghost" type="button" data-players>Open Arena players</button></div>
+        <h3 class="ux-ad-h">Latest feedback</h3>
+        <div class="ux-ad-fb">${(data.feedback || []).slice(0, 40).map(fbHtml).join('') || '<p class="ux-note">No feedback yet.</p>'}</div>`;
+      const title = $('[data-title]', root), body = $('[data-body]', root);
+      const pv = () => { $('[data-pvt]', root).textContent = title.value || 'Trial contest going on'; $('[data-pvb]', root).textContent = body.value; };
+      title.addEventListener('input', pv); body.addEventListener('input', pv); pv();
+      $('[data-save]', root).addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try { await callable('arenaAdmin', { action: 'saveContest', title: title.value, body: body.value, on: $('[data-on]', root).checked }); haptic('success'); toast('Saved. Phones show it on their next sync.'); }
+        catch (err) { toast('Couldn\'t save. Try again.'); }
+        e.target.disabled = false;
+      });
+      const pin = async (sigs, on) => {
+        try { const r = await callable('arenaAdmin', { action: on ? 'pinSig' : 'unpinSig', sigs }); data.sigs = r.sigs; haptic('success'); toast(on ? 'Official app set ✓' : 'Removed'); render(); }
+        catch (err) { toast('Couldn\'t save. Try again.'); }
+      };
+      $('[data-mine]', root).addEventListener('click', async () => {
+        const r = await call('appSignature', {}, 3000);
+        if (!r || !r.sigs || !r.sigs.length) { toast('Open this page inside the Unscripted app to read its signature.'); return; }
+        if (!confirm(`Set this phone's app (version ${r.version || '?'}) as the official one? Only rounds from apps signed the same way will count.`)) return;
+        pin(r.sigs, true);
+      });
+      root.querySelectorAll('[data-pin]').forEach((b) => b.addEventListener('click', () => { if (confirm('Mark this signature as the official app?')) pin([b.dataset.pin], true); }));
+      root.querySelectorAll('[data-unpin]').forEach((b) => b.addEventListener('click', () => { if (confirm('Remove this official signature?')) pin([b.dataset.unpin], false); }));
+      $('[data-players]', root).addEventListener('click', () => playersAdmin());
     }
+    load();
+  }
 
-    root.addEventListener('click', async (e) => {
-      const w = e.target.closest('[data-w]');
-      if (w && w.dataset.w !== which) { which = w.dataset.w; haptic('tick'); load(); return; }
-      const mode = e.target.closest('[data-mode]');
-      if (mode) {
-        mode.disabled = true;
-        try {
-          const on = !(data.prize && data.prize.on);
-          await callable('arenaPrizeMark', { action: 'mode', on });
-          haptic('success'); toast(on ? 'Prize week is on 🏆' : 'Prize week is off'); load();
-        } catch (err) { mode.disabled = false; toast('Couldn\'t change it. Check your connection.'); }
-        return;
+  /* ───────── Arena players (admins): every player, their time, patterns, rounds and red flags ───────── */
+  function flagCount(r) {
+    return (r.serious || 0) + (r.shared || []).length + (r.similar || []).length + (['modified', 'unlocked', 'bad', 'nohw'].includes(r.trust) ? 1 : 0);
+  }
+  async function playersAdmin() {
+    const s = sheet('<div class="ux-ad" data-root></div>', { title: 'Arena players', full: true });
+    const root = $('[data-root]', s.body);
+    let data = null, sort = 'pts', filter = 'all', q = '';
+    async function load() {
+      root.innerHTML = wait('Loading every player…');
+      try { data = await callable('arenaAdmin', { action: 'overview' }); render(); } catch (e) { adFail(root, e, load, 'Arena players'); }
+    }
+    const SORTS = { pts: 'Contest points', xp: 'XP', rounds: 'Rounds', secs: 'Time playing', last: 'Last active', flags: 'Red flags', joined: 'Newest' };
+    const FILTERS = { all: 'Everyone', flagged: 'Red flags', today: 'Played today', hidden: 'Hidden', video: 'Video checked', notready: 'Phone not ready' };
+    function rows() {
+      let list = data.rows.slice();
+      const qq = q.trim().toLowerCase();
+      if (qq) list = list.filter((r) => r.name.toLowerCase().includes(qq) || r.email.toLowerCase().includes(qq));
+      if (filter === 'flagged') list = list.filter((r) => flagCount(r) > 0);
+      if (filter === 'today') list = list.filter((r) => r.today > 0);
+      if (filter === 'hidden') list = list.filter((r) => r.hide || r.dq);
+      if (filter === 'video') list = list.filter((r) => r.vchk && r.vchk.done);
+      if (filter === 'notready') list = list.filter((r) => r.trust !== 'trusted');
+      const key = { pts: (r) => r.pts, xp: (r) => r.xp, rounds: (r) => r.rounds, secs: (r) => r.secs, last: (r) => r.last, flags: flagCount, joined: (r) => r.joined }[sort];
+      return list.sort((a, b) => key(b) - key(a) || b.xp - a.xp);
+    }
+    function render() {
+      const list = rows();
+      root.innerHTML = `
+        <input class="ux-input" data-q placeholder="Search a name or email" value="${esc(q)}">
+        <div class="ux-ad-chips" data-sort>${Object.entries(SORTS).map(([k, l]) => `<button type="button" class="${k === sort ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
+        <div class="ux-ad-chips" data-filter>${Object.entries(FILTERS).map(([k, l]) => `<button type="button" class="${k === filter ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
+        <p class="ux-note">${list.length} of ${data.rows.length} players</p>
+        <div class="ux-ad-list">${list.map((r) => {
+          const t = TRUST[r.trust] || TRUST.none, f = flagCount(r);
+          return `<button type="button" class="ux-ad-pl" data-pid="${esc(r.pid)}">
+            <span class="av">${esc(r.avatar)}</span>
+            <span class="nm"><b>${esc(r.name)}${r.club ? ' ⭐' : ''}${r.hide ? ' <i class="tg">hidden</i>' : ''}${r.dq ? ' <i class="tg red">disqualified</i>' : ''}${r.vchk && r.vchk.done ? ' <i class="tg green">video ✓</i>' : ''}</b>
+              <small>${esc(r.email)}</small>
+              <small>${r.rank ? `#${r.rank} · ${pts(r.pts)} pts · ` : ''}${r.rounds} rounds (${r.q} counted) · ${dur(r.secs)} playing · ${r.daysActive} day${r.daysActive === 1 ? '' : 's'} · ${ago(r.last)}</small></span>
+            <span class="side"><i class="trust" style="--c:${t[1]}">${t[0]}</i>${f ? `<i class="flags">⚠ ${f}</i>` : ''}</span></button>`;
+        }).join('') || '<p class="ux-note">Nobody matches.</p>'}</div>`;
+      const qi = $('[data-q]', root);
+      qi.addEventListener('input', () => { q = qi.value; const pos = qi.selectionStart; render(); const n = $('[data-q]', root); n.focus(); n.setSelectionRange(pos, pos); });
+      $('[data-sort]', root).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if (b) { sort = b.dataset.k; render(); } });
+      $('[data-filter]', root).addEventListener('click', (e) => { const b = e.target.closest('[data-k]'); if (b) { filter = b.dataset.k; render(); } });
+      root.querySelectorAll('[data-pid]').forEach((b) => b.addEventListener('click', () => playerDetail(b.dataset.pid, load)));
+    }
+    load();
+  }
+
+  async function playerDetail(pid, onChange) {
+    const s = sheet('<div class="ux-ad" data-root></div>', { title: 'Player details', full: true });
+    const root = $('[data-root]', s.body);
+    let d = null, shown = 100;
+    async function load() {
+      root.innerHTML = wait('Loading everything about this player…');
+      try { d = await callable('arenaAdmin', { action: 'player', pid }); render(); } catch (e) { adFail(root, e, load, 'player details'); }
+    }
+    const bars = (vals, labels, opts = {}) => {
+      const max = Math.max(1, ...vals.map((v) => (Array.isArray(v) ? v[0] : v)));
+      return `<div class="ux-ad-bars ${opts.cls || ''}">${vals.map((v, i) => {
+        const a = Array.isArray(v) ? v[0] : v, b = Array.isArray(v) ? v[1] : 0;
+        return `<div title="${esc(labels[i])}"><i style="height:${(a / max) * 100}%">${b ? `<u style="height:${(b / Math.max(1, a)) * 100}%"></u>` : ''}</i><small>${opts.tick ? opts.tick(i) : ''}</small></div>`;
+      }).join('')}</div>`;
+    };
+    function render() {
+      const p = d.player, t = TRUST[p.trust] || TRUST.none;
+      const days = p.days || {};
+      const playSecs = Object.values(days).reduce((a, v) => a + (v[1] || 0), 0);
+      const appSecs = Object.values(p.use || {}).reduce((a, v) => a + (v[0] || 0), 0);
+      const opens = Object.values(p.use || {}).reduce((a, v) => a + (v[1] || 0), 0);
+      const nDays = Object.keys(days).length;
+      // last 30 days
+      const last30 = [], lab30 = [];
+      for (let i = 29; i >= 0; i--) {
+        const k = new Date(Date.now() + 5.5 * 3600e3 - i * 864e5).toISOString().slice(0, 10);
+        const v = days[k] || [0, 0, 0];
+        last30.push([v[0], v[2]]); lab30.push(`${k}: ${v[0]} rounds (${v[2]} counted), ${dur(v[1])} playing${p.use && p.use[k] ? `, ${dur(p.use[k][0])} in the Arena, opened ${p.use[k][1]}×` : ''}`);
       }
-      const open = e.target.closest('[data-open]');
-      if (open) {
-        const box = open.parentElement, more = $('.ux-pz-more', box);
-        if (more.hidden) { more.innerHTML = details(data.rows[Number(box.dataset.i)]); more.hidden = false; } else more.hidden = true;
-        haptic('tick');
-        return;
-      }
-      const mk = e.target.closest('[data-mark]');
-      if (mk) {
-        const box = mk.closest('.ux-pz-row'), r = data.rows[Number(box.dataset.i)];
-        const status = mk.dataset.mark;
-        if (status === 'dq' && !mk.dataset.sure) { mk.dataset.sure = '1'; mk.textContent = 'Tap again to disqualify'; return; }
-        mk.disabled = true;
-        try {
-          await callable('arenaPrizeMark', { action: 'mark', week: which, pid: r.pid, group: r.group, status });
-          haptic('success'); toast(status === 'dq' ? `${r.name} is out of this week's prize league` : status === 'ok' ? `${r.name} verified ✓` : 'Mark cleared');
-          load();
-        } catch (err) { mk.disabled = false; toast(err.message && err.status === 'NOT_FOUND' ? err.message : 'Couldn\'t save. Check your connection.'); }
-      }
-    });
-    root.addEventListener('change', async (e) => {
-      const cap = e.target.closest('[data-cap]');
-      if (!cap) return;
-      try { await callable('arenaPrizeMark', { action: 'mode', on: true, dayCap: Number(cap.value) }); toast(`Up to ${cap.value} league XP a day`); load(); } catch (_) { toast('Couldn\'t change it. Check your connection.'); }
-    });
+      const mins30 = [];
+      for (let i = 29; i >= 0; i--) { const k = new Date(Date.now() + 5.5 * 3600e3 - i * 864e5).toISOString().slice(0, 10); mins30.push(Math.round(((p.use && p.use[k] ? p.use[k][0] : 0) || (days[k] ? days[k][1] : 0)) / 60)); }
+      const hours = p.hours && p.hours.length === 24 ? p.hours : new Array(24).fill(0);
+      const wd = p.wdays && p.wdays.length === 7 ? p.wdays : new Array(7).fill(0);
+      const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const gm = Object.entries(p.gmix || {}).sort((a, b) => b[1] - a[1]);
+      const gmax = Math.max(1, ...gm.map(([, n]) => n));
+      const best = Object.entries(p.cb || {}).sort();
+      const nq = Object.entries(p.nq || {}).sort((a, b) => b[1] - a[1]);
+      const R = d.rounds || [];
+      root.innerHTML = `
+        <div class="ux-ad-head"><span class="av">${esc(p.avatar)}</span><span><b>${esc(p.name)}${p.club ? ' ⭐' : ''}</b><small>${esc(p.email)}</small><small>Joined ${adDate(p.joined)} · last seen ${ago(p.last)}${p.ver ? ` · app ${esc(p.ver)}` : ''}</small></span></div>
+        <div class="ux-ad-trust" style="--c:${t[1]}"><b>${t[0]}</b><small>${t[2]}</small></div>
+        <div class="ux-ad-stats">${[
+          ['Contest', p.rank ? `#${p.rank} · ${pts(p.pts)}` : '—'], ['Games covered', `${p.games}/7`], ['XP · level', `${p.xp} · ${p.level}`],
+          ['Rounds', p.rounds], ['Counted', p.q], ['Time playing', dur(playSecs)], ['Time in the Arena', dur(appSecs)], ['Opened', `${opens}×`],
+          ['Days played', nDays], ['Rounds a day', nDays ? (p.rounds / nDays).toFixed(1) : '0'], ['Streak', `${p.streak} d`],
+        ].map(([l, v]) => `<div><b>${v}</b><small>${l}</small></div>`).join('')}</div>
+        <h3 class="ux-ad-h">Club actions</h3>
+        <div class="ux-ad-card">
+          <label class="ux-ad-row"><input type="checkbox" data-hide ${p.hide ? 'checked' : ''}> Hide from the public lists (club members, so others get a chance)</label>
+          <label class="ux-ad-row"><input type="checkbox" data-dq ${p.dq ? 'checked' : ''}> Disqualify from the contest</label>
+          <label class="ux-ad-row"><input type="checkbox" data-vd ${p.vchk && p.vchk.done ? 'checked' : ''}> Video check done (played one round live)</label>
+          <input class="ux-input" data-vnote maxlength="300" placeholder="Notes from the video check" value="${esc((p.vchk && p.vchk.note) || '')}">
+          ${p.vchk ? `<p class="ux-note">Last marked by ${esc(p.vchk.by || 'an admin')} on ${adTime(p.vchk.at)}.</p>` : ''}
+          <button class="ux-btn ux-btn-ghost" type="button" data-vsave>Save video check</button>
+        </div>
+        <h3 class="ux-ad-h">Red flags</h3>
+        <div class="ux-ad-card">${d.flags.length ? d.flags.map((f) => `<div class="ux-ad-flag" style="--c:${LEVEL[f.level]}"><i></i><span>${esc(f.text)}</span></div>`).join('') : '<p class="ux-note" style="margin:0">No red flags.</p>'}</div>
+        <h3 class="ux-ad-h">Last 30 days <small>rounds (gold = counted)</small></h3>
+        ${bars(last30, lab30, { tick: (i) => (i % 5 === 4 ? new Date(Date.now() + 5.5 * 3600e3 - (29 - i) * 864e5).getUTCDate() : '') })}
+        <h3 class="ux-ad-h">Minutes a day</h3>
+        ${bars(mins30, mins30.map((m, i) => `${m} min`), { cls: 'blue' })}
+        <h3 class="ux-ad-h">When they play <small>India time</small></h3>
+        ${bars(hours, hours.map((n, h) => `${h}:00 – ${n} rounds`), { tick: (h) => (h % 6 === 0 ? h : ''), cls: 'purple' })}
+        ${bars(wd, wd.map((n, i) => `${WD[i]} – ${n} rounds`), { tick: (i) => WD[i], cls: 'purple wide' })}
+        <h3 class="ux-ad-h">Games</h3>
+        <div class="ux-ad-card">${gm.map(([g, n]) => `<div class="ux-ad-hbar"><span>${esc(GAME[g] || g)}</span><i style="width:${(n / gmax) * 100}%"></i><b>${n}</b></div>`).join('') || '<p class="ux-note" style="margin:0">No rounds yet.</p>'}
+          ${best.length ? `<p class="ux-note" style="margin:12px 0 4px">Best counted scores:</p>${best.map(([k, v]) => { const [g, b] = k.split(':'); return `<div class="ux-ad-kv"><span>${esc(GAME[g] || g)} · ${b === 'b' ? 'boss' : 'level ' + b}</span><b>${v}</b></div>`; }).join('')}` : ''}</div>
+        <h3 class="ux-ad-h">Why rounds didn't count</h3>
+        <div class="ux-ad-card">${nq.length ? nq.map(([k, n]) => `<div class="ux-ad-kv"><span>${esc(d.reasons[k] || k)}</span><b>${n}</b></div>`).join('') : '<p class="ux-note" style="margin:0">Every round counted.</p>'}</div>
+        <h3 class="ux-ad-h">Phones</h3>
+        <div class="ux-ad-card">${d.keys.length ? d.keys.map((k) => `<div class="ux-ad-key"><b>${esc(k.model || 'Phone')}${k.sdk ? ` · Android API ${k.sdk}` : ''}</b>
+          <small>${k.status && k.status.ok && k.status.trusted ? '✓ trusted' : '✕ ' + esc((d.reasons['key-' + (k.status && k.status.why)] || (k.status && k.status.why === 'unlocked' ? d.reasons.unlocked : '') || (k.status && k.status.why) || 'not usable'))}</small>
+          <small>${k.lvl === 2 ? 'StrongBox chip' : k.lvl === 1 ? 'Secure hardware (TEE)' : 'No secure hardware'} · ${k.locked ? 'locked bootloader' : 'unlocked bootloader'} · security patch ${String(k.patch || '—').replace(/^(\d{4})(\d{2}).*/, '$1-$2')} · added ${adDate(k.at)}${k.dev ? ` · phone ${esc(k.dev.slice(0, 8))}` : ''}</small></div>`).join('') : '<p class="ux-note" style="margin:0">No contest key yet (older app, or not synced).</p>'}</div>
+        <h3 class="ux-ad-h">Feedback</h3>
+        <div class="ux-ad-fb">${d.feedback.map(fbHtml).join('') || '<p class="ux-note">No feedback from this player.</p>'}</div>
+        <h3 class="ux-ad-h">Every round <small>${R.length} shown, newest first</small></h3>
+        <div class="ux-ad-rounds">${R.slice(0, shown).map((r) => `<div class="ux-ad-rd ${r.q ? 'ok' : 'no'}">
+          <div class="top"><b>${esc(GAME[r.game] || r.game)}</b><span>${esc(r.mode)}${r.boss ? ' · boss' : r.diff ? ' · level ' + r.diff : ''}</span><span class="tm">${adTime(r.at)}</span></div>
+          <div class="mid">${'★'.repeat(r.stars)}${'☆'.repeat(3 - r.stars)} · score ${r.score} · +${r.xp} XP · ${dur(r.psecs || r.secs)}${r.psecs && Math.abs(r.psecs - r.secs) > 5 ? ` (app said ${dur(r.secs)})` : ''} · spoke ${dur(r.speakSec)} · ${r.fillers} fillers${r.cs >= 0 ? ` · content ${r.cs}` : ''}</div>
+          <div class="ev">Phone heard ${r.ev ? `${r.ev.w} words, ${dur(r.ev.vs)} of voice` : '—'} · camera ${r.ev && r.ev.ff ? `${Math.round((r.ev.fs / r.ev.ff) * 100)}% face, ${r.ev.mm} lip moves` : 'off'}${r.lv ? ` · lips ${esc(r.lv)}` : ''}${r.env && (r.env.adb || r.env.devopt) ? ' · USB debugging on' : ''}${r.sig !== 'ok' ? ` · ${r.sig === 'bad' ? 'bad signature' : 'not signed'}` : ''}</div>
+          <div class="q">${r.q ? '🏆 Counted' : '✕ ' + esc((r.why || []).map((w) => d.reasons[w] || w).join(' · ') || 'Didn\'t count')}${(r.notes || []).length ? ` <i>(${esc(r.notes.map((n) => d.notes[n] || n).join(', '))})</i>` : ''}</div></div>`).join('') || '<p class="ux-note">No rounds yet.</p>'}
+          ${R.length > shown ? '<button class="ux-btn ux-btn-ghost" type="button" data-more>Show more rounds</button>' : ''}</div>`;
+      const act = async (action, extra, msg) => {
+        try { await callable('arenaAdmin', { action, pid, ...extra }); haptic('success'); toast(msg); if (onChange) onChange(); } catch (e) { toast('Couldn\'t save. Try again.'); load(); }
+      };
+      $('[data-hide]', root).addEventListener('change', (e) => act('hide', { on: e.target.checked }, e.target.checked ? `${p.name} is off the public lists` : `${p.name} is back on the public lists`));
+      $('[data-dq]', root).addEventListener('change', (e) => act('dq', { on: e.target.checked }, e.target.checked ? `${p.name} is disqualified` : 'Disqualification removed'));
+      $('[data-vsave]', root).addEventListener('click', () => act('verify', { done: $('[data-vd]', root).checked, note: $('[data-vnote]', root).value }, 'Video check saved'));
+      const more = $('[data-more]', root);
+      if (more) more.addEventListener('click', () => { const y = s.body.scrollTop; shown += 100; render(); s.body.scrollTop = y; });
+    }
     load();
   }
 
@@ -893,7 +1027,8 @@
     addMore({ key: 'timer', group: 'Meetings', label: 'Speech timer', icon: I.timer, onClick: speechTimer });
     addMore({ key: 'meettimes', group: 'Meetings', label: 'Meet times', icon: I.clock, onClick: meetTimes });
     addMore({ key: 'checkin', group: 'Members & points', label: 'Check-in QR', icon: I.qr, onClick: () => { UX.D.goSection && UX.D.goSection('attendance'); setTimeout(adminQr, 300); } });
-    addMore({ key: 'prize', group: 'Members & points', label: 'Arena prize check', icon: I.crown, onClick: prizeCheck });
+    addMore({ key: 'contest', group: 'Members & points', label: 'Arena contest', icon: I.crown, onClick: contestAdmin });
+    addMore({ key: 'arenaplayers', group: 'Members & points', label: 'Arena players', icon: I.people, onClick: playersAdmin });
   }
   if (KIND === 'member') {
     addMore({ key: 'kudos', group: 'Club life', label: 'Kudos', icon: I.heart, onClick: kudosInbox, badge: () => unseenKudos().length || '' });
@@ -905,12 +1040,13 @@
     if (target === 'kudos' && KIND === 'member') { kudosInbox(); return true; }
     if (target === 'review' && KIND === 'member') { monthReview(); return true; }
     if (target === 'timer' && KIND === 'admin') { speechTimer(); return true; }
-    if (target === 'prize' && KIND === 'admin') { prizeCheck(); return true; }
+    if ((target === 'prize' || target === 'contest') && KIND === 'admin') { contestAdmin(); return true; }
+    if (target === 'arenaplayers' && KIND === 'admin') { playersAdmin(); return true; }
     if (target === 'scan' && KIND === 'member') { memberScan(); return true; }
     return false;
   }
 
-  window.UXTools = { route, prizeCheck, speechTimer, meetTimes, adminQr, memberScan, faceGrid, profile, sendKudos, kudosInbox, monthReview, roleCard, rankCard, badgeCard, createPoll, feedbackTrends };
+  window.UXTools = { route, contestAdmin, playersAdmin, playerDetail, speechTimer, meetTimes, adminQr, memberScan, faceGrid, profile, sendKudos, kudosInbox, monthReview, roleCard, rankCard, badgeCard, createPoll, feedbackTrends };
 
   (async function init() {
     const u = await UX.user();

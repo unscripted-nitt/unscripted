@@ -296,6 +296,7 @@
         const tg = o.target || {};
         api.end({
           score: S.xp * 10, stars: n, speakSec: n * 6, goalMet: (tg.forged ? n >= tg.forged : true) && (tg.rare ? rare : true),
+          s2: n + 0.15 * 'crel'.indexOf(rarest) * (n ? 1 : 0),
           metrics: [{ label: 'words forged', value: `${n}/3` }, { label: 'rarest', value: n ? A.RARITY[rarest].name : '—' }, { label: 'collection', value: `${Object.keys(A.state().cards).length}/${A.WORDS.length}` }],
           skills: { vocabulary: n / 3 },
           title: 'Word Forge',

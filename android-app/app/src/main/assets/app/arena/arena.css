@@ -644,3 +644,69 @@ button.ga-content.off { --c: #857A71; cursor: pointer; }
 .ga-rules > div { padding: 12px 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.07); }
 .ga-rules b { display: block; font-size: 14.5px; font-weight: 900; }
 .ga-rules small { display: block; margin-top: 3px; font-size: 12.5px; color: var(--mid); font-weight: 700; line-height: 1.4; }
+
+/* ── member search ── */
+.ga-find { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; color: var(--text); font: inherit; cursor: pointer; }
+.ga-find .ic { width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(135deg, #FF6A1F, #E0530E); flex-shrink: 0; }
+.ga-find .ic svg { width: 22px; height: 22px; }
+.ga-find > span:nth-child(2) { flex: 1; min-width: 0; }
+.ga-find b { display: block; font-size: 16px; }
+.ga-find small { display: block; color: var(--low); font-size: 12.5px; margin-top: 2px; }
+.ga-find .go, .ga-row .go { color: var(--low); font-size: 22px; font-weight: 700; }
+.ga-row.tap { cursor: pointer; }
+.ga-row.tap:active { transform: scale(0.985); background: var(--card2); }
+.ga-search { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 50px; border-radius: 16px; background: var(--bg2); border: 1px solid var(--line); margin-bottom: 14px; color: var(--mid); }
+.ga-search:focus-within { border-color: rgba(255, 106, 31, 0.6); }
+.ga-search .ic svg { width: 20px; height: 20px; display: block; }
+.ga-search input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; color: var(--text); font: inherit; font-size: 16px; }
+.ga-search input::-webkit-search-cancel-button { filter: invert(1); }
+.ga-people-wait { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--mid); padding: 18px 0; font-weight: 700; }
+.ga-people-wait span { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid rgba(255, 255, 255, 0.15); border-top-color: #FF6A1F; animation: gaSpin 0.8s linear infinite; }
+.ga-spk { text-align: center; padding: 26px 16px 18px; background-image: linear-gradient(180deg, rgba(14, 12, 11, 0.25), rgba(14, 12, 11, 0.86) 70%), var(--art, none); background-size: cover; background-position: center 30%; }
+.ga-spk-av { width: 84px; height: 84px; margin: 0 auto 10px; border-radius: 50%; display: grid; place-items: center; font-size: 44px; background: rgba(14, 12, 11, 0.6); border: 2px solid rgba(255, 255, 255, 0.25); }
+.ga-spk-name { display: block; font-size: 23px; font-weight: 900; }
+.ga-spk-name .star { font-size: 18px; }
+.ga-spk-sub { display: block; color: var(--mid); font-weight: 700; margin-top: 2px; }
+.ga-spk-league { display: inline-flex; align-items: center; gap: 10px; margin-top: 14px; padding: 8px 14px 8px 8px; border-radius: 16px; background: rgba(255, 255, 255, 0.07); text-align: left; }
+.ga-spk-league svg { width: 34px; height: 34px; }
+.ga-spk-league b { display: block; font-size: 14px; }
+.ga-spk-league small { display: block; color: var(--low); font-size: 12px; }
+.ga-spk-meta { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; font-size: 12.5px; color: var(--low); font-weight: 700; }
+.ga-spk-meta .on { color: var(--green, #3DDC84); }
+.ga-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.ga-chip-word { display: inline-flex; flex-direction: column; padding: 7px 12px; border-radius: 12px; background: var(--card2); border: 1px solid color-mix(in srgb, var(--rc) 55%, transparent); font-weight: 800; }
+.ga-chip-word small { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--rc); font-weight: 900; }
+
+/* ═════════ paintings (art set v2): brighter and busier than the drawn art, so keep the words clear ═════════ */
+.ux-art2 .ga-rv-slide { background: linear-gradient(180deg, rgba(14, 12, 11, 0.3) 0, rgba(14, 12, 11, 0.72) 110px, #0E0C0B 205px), var(--art) center top / 100% auto no-repeat; }
+.ux-art2 .ga-hero::after, .ux-art2 .ga-chapter-head::after { opacity: 0.72; background-position: center 35%; }
+.ux-art2 .ga-micdrop::after, .ux-art2 .ga-qcard::after { opacity: 0.5; background-position: center 40%; }
+.ux-art2 .ga-results::before { opacity: 0.4; background-position: center 35%; }
+.ux-art2 .ga-page-hero { background-position: center 38%; }
+.ux-art2 .ga-page-hero::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(0deg, rgba(14, 12, 11, 0.7), transparent 65%); }
+.ux-art2 .ga-page-top::after { opacity: 0.4; background-position: center 35%; }
+
+/* ═════════ contest (always on) ═════════ */
+.ga-contest { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; font: inherit; color: var(--text); cursor: pointer; margin-bottom: 12px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.16), rgba(255, 106, 31, 0.1)), var(--card); border: 1px solid rgba(251, 191, 36, 0.35); }
+.ga-contest .ic { width: 42px; height: 42px; flex-shrink: 0; border-radius: 14px; display: grid; place-items: center; background: rgba(251, 191, 36, 0.14); }
+.ga-contest .ic svg { width: 24px; height: 24px; }
+.ga-contest b { display: block; font-size: 16px; line-height: 1.25; }
+.ga-contest small { display: block; color: var(--mid); font-size: 13px; margin-top: 3px; white-space: pre-line; }
+.ga-contest small.more { color: #FBBF24; font-weight: 800; font-size: 12.5px; }
+.ga-cme { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.ga-cme .rk { font-size: 26px; font-weight: 900; color: #FBBF24; min-width: 54px; text-align: center; }
+.ga-cme b { display: block; font-size: 16px; }
+.ga-cme small { display: block; color: var(--low); font-size: 12.5px; margin-top: 2px; }
+.ga-gate { position: fixed; inset: 0; z-index: 9000; background: radial-gradient(90% 50% at 50% 0%, rgba(255, 106, 31, 0.18), transparent), var(--bg, #0E0C0B); display: grid; place-items: center; padding: 24px; animation: gaFadeIn 0.25s ease; }
+.ga-gate-in { width: 100%; max-width: 380px; text-align: center; }
+.ga-gate h2 { font-size: 24px; margin: 12px 0 8px; }
+.ga-gate .ga-pack { margin: 18px 0; text-align: left; }
+.ga-gate .ga-btn { width: 100%; }
+.ga-gate .ga-link { margin-top: 14px; width: 100%; color: var(--low); }
+@keyframes gaFadeIn { from { opacity: 0; } to { opacity: 1; } }
+.ga-rate { display: flex; justify-content: center; gap: 8px; margin: 14px 0; }
+.ga-rate button { font-size: 30px; width: 52px; height: 52px; border-radius: 16px; border: 1px solid var(--line); background: var(--card2); filter: grayscale(1); opacity: 0.6; cursor: pointer; transition: transform 0.15s, filter 0.15s, opacity 0.15s; }
+.ga-rate button.on { filter: none; opacity: 1; transform: scale(1.06); border-color: rgba(251, 191, 36, 0.6); }
+.ga-fb { width: 100%; min-height: 110px; resize: vertical; margin-bottom: 12px; padding: 12px; font: inherit; }
+.ga-name-note { display: block; margin: 6px 2px 0; font-size: 12.5px; color: #FBBF24; }

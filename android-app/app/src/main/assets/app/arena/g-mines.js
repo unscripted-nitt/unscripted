@@ -173,6 +173,7 @@
         const perMin = f / Math.max(0.3, S.speak / 60000);
         api.end({
           score: Math.round(S.score + (reached ? 300 : 0)), stars, goalMet,
+          s2: reached ? Math.max(0, 3.4 - f * 0.5 - Math.min(0.4, perMin * 0.05)) : Math.max(0, Math.min(1.2, S.prog * 1.4 - f * 0.1)),
           metrics: [{ label: 'fillers', value: f }, { label: 'best combo', value: '×' + S.best }, { label: reached ? 'reached the flag' : 'of the way', value: reached ? '✓' : Math.round(S.prog * 100) + '%' }],
           skills: { fluency: A.clamp(1 - perMin / 8, 0, 1), impromptu: A.clamp(S.speak / Math.max(1, S.t), 0, 1) },
           title: 'Filler Minefield',

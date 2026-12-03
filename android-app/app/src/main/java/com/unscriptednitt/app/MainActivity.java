@@ -75,6 +75,7 @@ import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 import androidx.webkit.WebViewFeature;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -290,6 +291,9 @@ public class MainActivity extends AppCompatActivity {
     private ArenaFace arenaFace;
     private final ArenaSpeech arenaSpeech = new ArenaSpeech();
     private ArenaAsr arenaAsr;
+    private float asrRate = 16000f;
+    // Contest fair play: signing key, round evidence (ArenaTrust.java). Its own thread: making a key can take a second.
+    private final ExecutorService trustIo = Executors.newSingleThreadExecutor();
 
     private ArenaAsr asr() {
         if (arenaAsr == null) arenaAsr = new ArenaAsr(this);
@@ -395,6 +399,8 @@ public class MainActivity extends AppCompatActivity {
 
     @SuppressLint("SetJavaScriptEnabled")
     private void configureWebView() {
+        // Nobody can attach Chrome's developer tools to the release app (that would allow editing rounds).
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);        // Firebase keeps the login here
@@ -1199,6 +1205,8 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean handleAppFeature(String type, JSONObject msg, JavaScriptReplyProxy reply) {
         int id = msg.optInt("id", 0);
+        // Round signing is only for the Arena's own page.
+        if (type.startsWith("trust") && !onArenaPage()) return true;
         switch (type) {
             case "haptic":
                 haptic(msg.optString("kind", "click"));
@@ -1324,13 +1332,54 @@ public class MainActivity extends AppCompatActivity {
             case "asrStart": {
                 String grammar = msg.optString("grammar", "");
                 float rate = (float) msg.optDouble("rate", 16000);
-                boolean ok = asr().start(grammar.isEmpty() ? null : grammar, rate, m -> reply.postMessage(m.toString()));
+                asrRate = rate > 0 ? rate : 16000f;
+                final ArenaTrust trust = ArenaTrust.get(this);
+                boolean ok = asr().start(grammar.isEmpty() ? null : grammar, rate, m -> { trust.onAsr(m); reply.postMessage(m.toString()); });
                 replyBool(reply, id, "ok", ok);
                 return true;
             }
             case "asrFeed":
-                try { asr().feed(Base64.decode(msg.optString("b64", ""), Base64.DEFAULT)); } catch (IllegalArgumentException ignored) { /* bad chunk */ }
+                try {
+                    byte[] pcm = Base64.decode(msg.optString("b64", ""), Base64.DEFAULT);
+                    ArenaTrust.get(this).onAudio(pcm, asrRate);
+                    asr().feed(pcm);
+                } catch (IllegalArgumentException ignored) { /* bad chunk */ }
                 return true;
+            // The app's own signing-certificate fingerprint, so admins can mark the official app (Arena contest).
+            case "appSignature": {
+                JSONObject r = new JSONObject();
+                try {
+                    r.put("replyTo", id);
+                    r.put("sigs", new JSONArray(appSignatures()));
+                    r.put("version", BuildConfig.VERSION_NAME);
+                } catch (Exception ignored) { /* never */ }
+                reply.postMessage(r.toString());
+                return true;
+            }
+            // Contest fair play (ArenaTrust.java)
+            case "trustKey":
+                trustIo.execute(() -> {
+                    JSONObject k = ArenaTrust.get(this).keyInfo();
+                    try { k.put("replyTo", id); } catch (Exception ignored) { /* never */ }
+                    main.post(() -> { try { reply.postMessage(k.toString()); } catch (Exception ignored) { /* page gone */ } });
+                });
+                return true;
+            case "trustReset":
+                trustIo.execute(() -> ArenaTrust.get(this).reset());
+                return true;
+            case "trustRound":
+                ArenaTrust.get(this).roundStart();
+                return true;
+            case "trustSign": {
+                final String round = msg.optString("round", "{}");
+                final ArenaTrust.Snapshot snap = ArenaTrust.get(this).end(); // the round ends now
+                trustIo.execute(() -> {
+                    JSONObject r = ArenaTrust.get(this).sign(round, snap);
+                    try { r.put("replyTo", id); } catch (Exception ignored) { /* never */ }
+                    main.post(() -> { try { reply.postMessage(r.toString()); } catch (Exception ignored) { /* page gone */ } });
+                });
+                return true;
+            }
             case "asrStop":
                 if (arenaAsr != null) arenaAsr.stop();
                 return true;
@@ -1353,6 +1402,34 @@ public class MainActivity extends AppCompatActivity {
             default:
                 return false;
         }
+    }
+
+    /** SHA-256 of the certificates this APK is signed with (what key attestation reports as signature digests). */
+    @SuppressWarnings("deprecation")
+    private java.util.List<String> appSignatures() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            android.content.pm.Signature[] sigs;
+            if (Build.VERSION.SDK_INT >= 28) {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                sigs = pi.signingInfo.hasMultipleSigners() ? pi.signingInfo.getApkContentsSigners() : pi.signingInfo.getSigningCertificateHistory();
+            } else {
+                sigs = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES).signatures;
+            }
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (android.content.pm.Signature sg : sigs) {
+                byte[] h = md.digest(sg.toByteArray());
+                StringBuilder sb = new StringBuilder();
+                for (byte x : h) sb.append(String.format("%02x", x & 0xff));
+                out.add(sb.toString());
+            }
+        } catch (Exception ignored) { /* none */ }
+        return out;
+    }
+
+    private boolean onArenaPage() {
+        String u = webView == null ? null : webView.getUrl();
+        return u != null && u.startsWith(SITE_ORIGIN + "/app/arena/");
     }
 
     private void replyTo(JavaScriptReplyProxy reply, int id, String key, String value) {
@@ -1447,7 +1524,8 @@ public class MainActivity extends AppCompatActivity {
             info.put("speech", ArenaSpeech.anyAvailable(this));
             info.put("camera", getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT));
             info.put("asr", !ArenaAsr.supported() ? "unsupported" : ArenaAsr.ready(this) ? "ready" : "missing");
-            info.put("mouth", true); // the camera can measure the lips (prize-week checks)
+            info.put("mouth", true); // the camera can measure the lips (contest checks)
+            info.put("trust", true); // signs rounds for the contest (ArenaTrust)
         } catch (Exception ignored) { /* send what we have */ }
         reply.postMessage(info.toString());
     }
@@ -1457,6 +1535,7 @@ public class MainActivity extends AppCompatActivity {
         arenaFace = new ArenaFace(this, new ArenaFace.Listener() {
             @Override
             public void onFace(boolean present, float yaw, float pitch, float smile, float mouthOpen) {
+                ArenaTrust.get(MainActivity.this).onFace(present, mouthOpen);
                 try {
                     JSONObject m = new JSONObject();
                     m.put("type", "face");

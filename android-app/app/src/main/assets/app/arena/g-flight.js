@@ -412,6 +412,7 @@
         if (exprPct >= 45 && S.talkMs > 20000) S.moments.push({ t: Math.min(S.t, dur) * 0.6, cls: 'brilliant', title: 'Lively voice', text: `Your pitch moved with feeling ${exprPct}% of the time. That's what keeps a room listening.` });
         api.end({
           score: Math.max(0, Math.round(S.score + dist)), stars, goalMet, win: won, distance: dist,
+          s2: boss ? (won ? 3 + Math.max(0, S.hearts) * 0.15 : Math.min(1, dist / (1000 * scale))) : Math.max(0, A.cstar(dist, [400 * scale, 700 * scale, 1000 * scale]) - 0.15 * Math.max(0, S.crashes - 1) - (S.hearts <= 0 ? 1 : 0)),
           scoreLabel: boss ? (won ? 'DRAGON DEFEATED' : 'THE DRAGON ESCAPED') : `${dist} M FLOWN`,
           metrics: [{ label: 'metres', value: dist }, { label: 'stars', value: S.stars }, { label: 'lively voice', value: exprPct + '%' }],
           skills: { variety: A.clamp(exprPct / 60, 0, 1), projection: A.clamp((S.cleared - S.crashes * 0.5) / Math.max(3, S.cleared + S.crashes), 0, 1) },

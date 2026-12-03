@@ -285,6 +285,7 @@
         const goalMet = (tg.coverage ? coverage * 100 >= tg.coverage : true) && (tg.curveballs ? handled >= tg.curveballs : true) && (tg.minSecs ? spoke >= tg.minSecs * 1000 : true);
         const res = {
           score, stars, win, goalMet, grid, allCurveballs: shown.length >= 2 && handled === shown.length,
+          s2: blank ? (win ? 3.6 - Math.min(1.5, S.fog * 2) : 0.5) : S.early ? Math.min(1.5, A.cstar(score, [500, 700, 850])) : A.cstar(score, [500, 700, 850]),
           title: micdrop ? `Mic Drop #${A.micdropNum()}` : blank ? 'The Blank Mind' : 'Hot Seat',
           metrics: blank ? [{ label: 'fog cleared', value: Math.round((1 - S.fog) * 100) + '%' }, { label: 'talk time', value: Math.round(coverage * 100) + '%' }, { label: 'fillers', value: v.fillers.length }]
             : [{ label: 'spoke for', value: `${Math.floor(spoke / 60000)}:${String(Math.floor(spoke / 1000) % 60).padStart(2, '0')}` }, { label: 'fillers', value: v.fillers.length }, { label: micdrop ? 'your grid' : 'curveballs', value: micdrop ? grid : `${handled}/${shown.length || 0}` }],

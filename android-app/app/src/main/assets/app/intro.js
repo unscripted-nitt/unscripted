@@ -123,7 +123,8 @@
       c.width = Math.round(W * s); c.height = Math.round(H * s);
       const cg = c.getContext('2d');
       cg.scale(s, s);
-      if (window.UXArt) window.UXArt.paint(cg, kind, seed, 0, 0, W, H, { tone, quiet });
+      // the film keeps its original drawn prints (not the paintings)
+      if (window.UXArt) (window.UXArt.paintDrawn || window.UXArt.paint)(cg, kind, seed, 0, 0, W, H, { tone, quiet });
       else { cg.fillStyle = tone === 'paper' ? PAPER : tone === 'ember' ? O6 : INK; cg.fillRect(0, 0, W, H); }
       bgCache.set(key, c);
     }
@@ -182,7 +183,7 @@
     const ES = W * 0.58 / 120; // Echo's usual size
     const ground = H * 0.66;
 
-    if (t < 2.4) {
+    if (t < 2.5) {
       // 1. "Is this thing on?" A dot on black; two taps send out rings.
       const dy = H * 0.45;
       let pulse = 0;
@@ -208,7 +209,7 @@
     } else if (t < 7.0) {
       // 2–3. The circle opens onto a print; Echo drops in and does a mic check.
       const R = Math.hypot(W, H);
-      const open = easeInOut(span(t, 2.4, 2.95));
+      const open = easeInOut(span(t, 2.5, 3.05));
       const rr = lerp(9, R, open);
       g.save();
       g.beginPath(); g.arc(cx, H * 0.45, rr, 0, 7); g.clip();
@@ -343,7 +344,7 @@
         g.fillStyle = front ? INK : '#2A2421'; g.strokeStyle = front ? '#A78BFA' : '#5A4F48'; g.lineWidth = 3;
         g.beginPath(); g.roundRect(-62, -86, 124, 172, 16); g.fill(); g.stroke();
         if (front) {
-          if (window.UXArt) { g.save(); g.beginPath(); g.roundRect(-62, -86, 124, 96, 16); g.clip(); window.UXArt.paint(g, 'orbit', 'articulate', -62, -86, 124, 96, { tone: 'ember', grain: false }); g.restore(); }
+          if (window.UXArt) { g.save(); g.beginPath(); g.roundRect(-62, -86, 124, 96, 16); g.clip(); (window.UXArt.paintDrawn || window.UXArt.paint)(g, 'orbit', 'articulate', -62, -86, 124, 96, { tone: 'ember', grain: false }); g.restore(); }
           g.fillStyle = '#A78BFA'; g.font = `900 10px ${FONT}`; g.textAlign = 'left'; g.fillText('EPIC', -50, 32);
           g.fillStyle = '#fff'; g.font = `900 17px ${FONT}`; g.fillText('articulate', -50, 54);
         } else {
@@ -367,7 +368,7 @@
         g.fillStyle = `rgba(255,255,255,${0.25 * whip})`;
         for (let j = 0; j < 9; j++) g.fillRect(0, rnd(i * 13 + j) * H, W, 2 + rnd(j) * 3);
       }
-    } else if (t < 17.4) {
+    } else if (t < 17.5) {
       // 5. The name, with its own echo.
       const lt = t - 13.0;
       bg(g, 'halo', 2, 'clear', W, H, s);
@@ -401,7 +402,7 @@
       if (line) bubble(g, cx - 6, H * 0.84 - 140 * ES * 0.85 - 50, 180, line, 1, cx + 20, { tailDir: -1, size: 19 });
     } else {
       // 6. The promise.
-      const lt = t - 17.4;
+      const lt = t - 17.5;
       const up = 1 - easeOut(span(lt, 0, 0.45));
       g.save(); g.translate(0, up * H);
       bg(g, 'curve', 5, 'ink', W, H, s, true);
@@ -502,66 +503,147 @@
     };
     const N = (n) => 261.63 * Math.pow(2, n / 12); // semitones from middle C
 
-    // 1–3: ambience, taps, the drop, the mic check
-    pad([N(-12), N(-5)], 0, 7.0, 0.035);
+    /*
+     * One continuous piece at 80 bpm (a beat is 0.75 s, a bar 3 s, downbeats at 1, 4, 7 … 22 s).
+     * Every scene cut lands on a beat: 2.5, 7, 8.5, 10, 11.5, 13, 17.5, 22. A pad and a bass line
+     * run the whole way, the chords move every half bar or bar, and the drums change each section.
+     */
+    const beat = 0.75;
+    const softPad = (freqs, x0, x1, vol) => { // overlapping, so chord changes never leave a gap
+      const a = Math.max(0, x0 - 0.12), dur = x1 + 0.35 - a;
+      if (!live(a)) return;
+      freqs.forEach((f) => [1, 1.005].forEach((d) => {
+        const o = ac.createOscillator(); const gn = ac.createGain(); const lp = ac.createBiquadFilter();
+        o.type = 'sawtooth'; o.frequency.value = f * d;
+        lp.type = 'lowpass'; lp.frequency.value = 820; lp.Q.value = 0.4;
+        gn.gain.setValueAtTime(0.0001, T(a)); gn.gain.linearRampToValueAtTime(vol, T(a) + 0.3);
+        gn.gain.setValueAtTime(vol, T(a) + dur - 0.42); gn.gain.linearRampToValueAtTime(0.0001, T(a) + dur);
+        o.connect(lp).connect(gn).connect(master); o.start(T(a)); o.stop(T(a) + dur + 0.05);
+      }));
+    };
+    // chords: [start, end, root (semitones from middle C), quality]
+    const CH = [
+      [0, 2.5, 0, 'M'], [2.5, 4.0, -3, 'm'], [4.0, 5.5, 5, 'M'], [5.5, 7.0, 7, 'M'],
+      [7.0, 8.5, 0, 'M'], [8.5, 10.0, 7, 'M'], [10.0, 11.5, -3, 'm'], [11.5, 12.25, 5, 'M'], [12.25, 13.0, 7, 'M'],
+      [13.0, 14.5, 0, 'M'], [14.5, 16.0, -3, 'm'], [16.0, 16.75, 5, 'M'], [16.75, 17.5, 7, 'M'],
+      [17.5, 18.25, 0, 'M'], [18.25, 19.0, 4, 'm'], [19.0, 19.6, 5, 'M'], [19.6, 20.2, 7, 'M'], [20.2, 22.0, 0, 'M'],
+    ];
+    const tones = (root, q) => [root, root + (q === 'm' ? 3 : 4), root + 7];
+    const inRange = (n, lo) => { while (n < lo) n += 12; while (n >= lo + 12) n -= 12; return n; };
+    const chordAt = (x) => CH.find((c) => x >= c[0] - 1e-6 && x < c[1] - 1e-6) || CH[CH.length - 1];
+    CH.forEach(([x0, x1, root, q]) => {
+      const v = tones(root, q).map((n) => N(inRange(n, -10)));
+      const vol = x0 >= 10.0 && x0 < 11.5 ? 0.04 : x0 < 2.5 ? 0.026 : x0 >= 20.2 ? 0.045 : 0.032;
+      softPad(v, x0, x1 >= 22 ? 21.6 : x1, vol);
+    });
+    // bass: long notes in the intro, a pattern in the grooves, held through the pause
+    const bassNote = (n, x, dur, vol = 0.15) => { note(N(n), x, dur, 'sawtooth', vol, 0.012); note(N(n + 12), x, dur, 'triangle', vol * 0.45, 0.012); };
+    CH.forEach(([x0, x1, root]) => {
+      if (x0 < 2.5) return;
+      const r = inRange(root, -31);
+      if ((x0 >= 7.0 && x0 < 10.0) || (x0 >= 11.5 && x0 < 13.0)) {
+        for (let x = x0; x < x1 - 1e-6; x += beat) {
+          const k = Math.round((x - 7.0) / beat) % 4;
+          bassNote(k === 2 ? r + 7 : r, x, 0.5, k === 0 ? 0.16 : 0.11);
+          if (k === 1 || k === 3) bassNote(r + 12, x + beat / 2, 0.22, 0.07);
+        }
+      } else if (x0 >= 13.0 && x0 < 17.5) {
+        bassNote(r, x0, Math.min(1.4, x1 - x0) + 0.1, 0.13);
+        if (x1 - x0 > 1.2) bassNote(r + 7, x0 + beat * 1.5, 0.5, 0.08);
+      } else bassNote(r, x0, x1 - x0 + 0.15, x0 >= 10.0 && x0 < 11.5 ? 0.09 : 0.12);
+    });
+    // a plucked arpeggio carries the intro, the logo section and the end, so there is always a pulse
+    const pluck = (n, x, vol) => { note(N(n), x, 0.42, 'triangle', vol, 0.004); note(N(n + 12), x, 0.18, 'sine', vol * 0.35, 0.002); };
+    const arp = (x0, x1, v0, v1, step = beat / 2, lift = 12) => {
+      for (let x = x0, i = 0; x < x1 - 1e-6; x += step, i++) {
+        const [, , root, q] = chordAt(x), tt = tones(root, q).map((n) => inRange(n, lift - 2));
+        const pat = [0, 1, 2, 1, 2, 0, 1, 2][i % 8];
+        pluck(tt[pat] + (i % 8 === 6 ? 12 : 0), x, v0 + (v1 - v0) * ((x - x0) / Math.max(0.01, x1 - x0)));
+      }
+    };
+    arp(0.25, 2.5, 0.025, 0.05);
+    arp(2.5, 7.0, 0.055, 0.075);
+    arp(13.0, 17.5, 0.05, 0.065, beat / 2, 19);
+    arp(17.5, 20.2, 0.05, 0.04, beat / 2, 19);
+
+    // drums, a little different in every section
+    const shaker = (x, vol = 0.04) => noise(x, 0.05, vol, 'highpass', 5200, 0.6);
+    const rim = (x, vol = 0.12) => noise(x, 0.04, vol, 'bandpass', 2600, 3);
+    const openHat = (x, vol = 0.07) => noise(x, 0.22, vol, 'highpass', 6500, 0.6);
+    const tom = (x, f, vol = 0.32) => { if (!live(x)) return; const o = ac.createOscillator(); const gn = ac.createGain(); o.frequency.setValueAtTime(f, T(x)); o.frequency.exponentialRampToValueAtTime(f * 0.6, T(x) + 0.2); gn.gain.setValueAtTime(vol, T(x)); gn.gain.exponentialRampToValueAtTime(0.0001, T(x) + 0.26); o.connect(gn).connect(master); o.start(T(x)); o.stop(T(x) + 0.3); };
+    for (let x = 4.0; x < 7.0 - 1e-6; x += beat / 4) shaker(x, (Math.round((x - 4) / (beat / 4)) % 2 ? 0.022 : 0.04) * (0.6 + 0.4 * (x - 4) / 3));
+    for (let x = 4.75; x < 7.0; x += beat * 2) rim(x);
+    for (let x = 7.0; x < 10.0 - 1e-6; x += beat) {
+      const k = Math.round((x - 7.0) / beat);
+      kick(x, k % 2 ? 0.42 : 0.75); if (k % 4 === 3) kick(x + beat / 2, 0.38);
+      if (k % 2) clap(x);
+      hat(x + beat / 2, 0.06); hat(x + beat / 4, 0.03); hat(x + beat * 3 / 4, 0.03);
+      if (k % 4 === 3) openHat(x + beat / 2);
+    }
+    for (let x = 11.5; x < 13.0 - 1e-6; x += beat) {
+      const k = Math.round((x - 11.5) / beat);
+      kick(x, k % 2 ? 0.45 : 0.75); if (k % 2) clap(x, 0.34);
+      hat(x + beat / 2, 0.065); hat(x + beat / 4, 0.035); hat(x + beat * 3 / 4, 0.035);
+    }
+    [12.4375, 12.625, 12.8125].forEach((x, k) => tom(x, [220, 170, 130][k]));
+    for (let x = 13.0; x < 16.0 - 1e-6; x += beat) {
+      const k = Math.round((x - 13.0) / beat);
+      if (k % 4 === 0) kick(x, 0.6); if (k % 4 === 2) clap(x, 0.24);
+      hat(x + beat / 2, 0.045); if (k % 2) shaker(x + beat / 4, 0.03);
+    }
+    for (let i = 0; i < 12; i++) { const x = 16.0 + i * 0.125; rim(x, 0.04 + i * 0.012); }
+    noise(16.0, 1.5, 0.12, 'bandpass', 500, 1.1, 5200);
+    kick(17.5, 0.6); openHat(17.5, 0.09);
+    for (let x = 17.5; x < 20.2 - 1e-6; x += beat) { if (x > 17.6) kick(x, 0.32); hat(x + beat / 2, 0.035); }
+    noise(20.2, 1.6, 0.1, 'highpass', 4000, 0.5); kick(20.2, 0.55);
+
+    // melody: it grows from the groove into the logo and resolves home at the end
+    const mel = [
+      [7.0, 4], [7.375, 7], [7.75, 9], [8.125, 7], [8.5, 11], [8.875, 9], [9.25, 7], [9.625, 2],
+      [11.5, 9], [11.875, 12], [12.25, 11], [12.625, 14],
+      [14.5, 12], [14.875, 16], [15.25, 15.999], [15.625, 12],
+      [16.0, 9], [16.375, 12], [16.75, 14], [17.125, 17],
+      [17.5, 16], [18.25, 19], [18.625, 16],
+      [19.0, 17], [19.3, 16], [19.6, 14],
+    ];
+    mel.forEach(([x, n]) => note(N(Math.round(n) + 12), x, x >= 17.5 ? 0.62 : 0.34, 'triangle', x >= 14.5 && x < 16.0 ? 0.075 : 0.13));
+
+    // sound effects tied to the pictures
+    pad([N(-24)], 0, 2.6, 0.02);
     tapMic(0.5); tapMic(0.95);
-    noise(2.4, 0.55, 0.22, 'bandpass', 500, 1.2, 2600);
-    noise(2.9, 0.4, 0.12, 'bandpass', 2400, 1.4, 600);
+    noise(2.5, 0.55, 0.22, 'bandpass', 500, 1.2, 2600);
+    noise(3.0, 0.4, 0.12, 'bandpass', 2400, 1.4, 600);
     note(70, 3.3, 0.35, 'sine', 0.75, 0.003); note(330, 3.32, 0.22, 'sine', 0.12, 0.004);
     tapMic(4.75); tapMic(5.05);
     blip(5.22, 300, 420, 0.13); blip(5.42, 360, 300, 0.2);
     blip(6.12, 380, 470, 0.17); blip(6.47, 420, 560, 0.24);
     noise(6.7, 0.32, 0.2, 'highpass', 900, 0.8, 5000);
-
-    // 4: the groove (80 bpm: a beat is 0.75 s), with a dramatic stop for PAUSE
-    const beat = 0.75;
-    const bass = [[7.0, N(-24)], [8.5, N(-24 + 7)], [11.5, N(-24 - 3)], [13.0, N(-24 - 7)], [14.5, N(-24 - 7)], [16.0, N(-24 - 5)]];
-    const melody = [
-      [7.0, 4], [7.375, 7], [7.75, 9], [8.125, 7], [8.5, 4], [8.875, 2], [9.25, 0], [9.625, 2],
-      [11.5, 4], [11.875, 7], [12.25, 12], [12.625, 11],
-    ];
-    for (let x = 7.0; x < 13.0 - 1e-6; x += beat) {
-      if (x >= 10.0 && x < 11.5) continue; // PAUSE: silence (and a heartbeat)
-      kick(x, (Math.round((x - 7) / beat) % 2) ? 0.45 : 0.75);
-      if (Math.round((x - 7) / beat) % 2) clap(x);
-      hat(x + beat / 2); hat(x + beat / 4, 0.035); hat(x + beat * 3 / 4, 0.035);
-    }
-    bass.forEach(([x, f]) => { if (x < 10.0 || x >= 11.5) { note(f, x, 1.4, 'sawtooth', 0.16, 0.01); note(f * 2, x, 1.4, 'triangle', 0.08, 0.01); } });
-    melody.forEach(([x, n]) => note(N(n + 12), x, 0.32, 'triangle', 0.14));
     noise(7.0, 0.9, 0.16, 'highpass', 6000, 0.6);
     [7.0, 8.5, 11.5].forEach((x) => noise(x - 0.12, 0.25, 0.14, 'bandpass', 1500, 1.3, 4500));
-    // HOLD THE ROOM: applause
-    for (let k = 0; k < 18; k++) clap(8.95 + rnd(k) * 0.9, 0.08 + rnd(k + 9) * 0.07);
-    // PAUSE: silence, two heartbeats, then a riser back in
-    note(58, 10.35, 0.16, 'sine', 0.6, 0.004); note(52, 10.6, 0.16, 'sine', 0.45, 0.004);
+    for (let k = 0; k < 18; k++) clap(8.95 + rnd(k) * 0.9, 0.08 + rnd(k + 9) * 0.07); // HOLD THE ROOM: applause
+    note(58, 10.35, 0.16, 'sine', 0.6, 0.004); note(52, 10.6, 0.16, 'sine', 0.45, 0.004); // PAUSE: heartbeat
+    note(58, 11.1, 0.14, 'sine', 0.35, 0.004);
     noise(10.95, 0.55, 0.16, 'bandpass', 400, 1.1, 6000);
-    // SPEAK: a sparkle on the card flip
-    [12.1, 12.16, 12.22, 12.28].forEach((x, k) => note(N(24 + [0, 4, 7, 12][k]), x, 0.4, 'sine', 0.07));
-
-    // 5: the sonic logo, with its own echo (G–C–E)
-    const logo = [[13.15, 7], [13.4, 12], [13.65, 16]];
-    logo.forEach(([x, n]) => {
+    [12.1, 12.16, 12.22, 12.28].forEach((x, k) => note(N(24 + [0, 4, 7, 12][k]), x, 0.4, 'sine', 0.07)); // SPEAK: card flip
+    [[13.15, 7], [13.4, 12], [13.65, 16]].forEach(([x, n]) => { // the sonic logo, with its own echo (G–C–E)
       for (let r = 0; r < 4; r++) note(N(n + 12), x + r * 0.27, 0.5, 'triangle', 0.2 * Math.pow(0.42, r));
       note(N(n), x, 0.6, 'sine', 0.08);
     });
-    pad([N(-12), N(-8), N(-5)], 13.0, 4.4, 0.03);
-    kick(13.0, 0.6);
-    for (let x = 14.5; x < 17.4; x += beat) { kick(x, 0.35); hat(x + beat / 2, 0.04); }
-    note(N(-24 - 7), 14.5, 1.4, 'triangle', 0.1); note(N(-24 - 5), 16.0, 1.3, 'triangle', 0.1);
     blip(14.22, 420, 520, 0.12); blip(14.42, 480, 380, 0.22);
     blip(15.62, 360, 440, 0.12); blip(15.82, 400, 460, 0.12); blip(16.05, 460, 360, 0.24);
-    note(N(19), 16.6, 0.22, 'sine', 0.1); note(N(24), 16.72, 0.3, 'sine', 0.1);
-
-    // 6: the promise resolves home (C major), and a bell for the button
-    pad([N(-12), N(-5), N(0), N(4)], 17.4, 4.6, 0.04);
-    note(N(-24), 19.4, 2.6, 'triangle', 0.12, 0.02);
-    [0, 4, 7, 12].forEach((n, k) => note(N(n + 12), 19.4 + k * 0.06, 2.2, 'triangle', 0.08, 0.01));
-    note(N(24), 20.2, 1.6, 'sine', 0.14, 0.004); note(N(31), 20.2, 1.2, 'sine', 0.05, 0.004);
+    [0, 4, 7, 12].forEach((n, k) => note(N(n + 12), 20.2 + k * 0.06, 1.6, 'triangle', 0.075, 0.01)); // home chord
+    note(N(24), 20.2, 1.6, 'sine', 0.14, 0.004); note(N(31), 20.2, 1.2, 'sine', 0.05, 0.004); // bell for the button
     return master;
   }
 
   /* ───────── playing it in the app ───────── */
   let open = null;
+  /** Starts loading the paintings the film shows (canvas size w x h). */
+  function preload(w, h, ms) {
+    if (!window.UXArt || !window.UXArt.ensure) return Promise.resolve(false);
+    const H = h / (w / 360);
+    return window.UXArt.ensure([['arches', 4, 360, H], ['waves', 9, 360, H], ['arches', 12, 360, H], ['cutout', 6, 360, H], ['halo', 2, 360, H], ['curve', 5, 360, H], ['orbit', 'articulate', 124, 96]], ms);
+  }
   function play(o = {}) {
     if (open) return open;
     const el = document.createElement('div');
@@ -637,5 +719,5 @@
     return open;
   }
 
-  window.UXIntro = { play, frame, score, DURATION, echo };
+  window.UXIntro = { play, frame, score, preload, DURATION, echo };
 })();
