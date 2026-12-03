@@ -12,7 +12,7 @@
 //    for a third of a second or more, unlike normal syllables;
 //  - pauses: silence between bits of speech;
 //  - vocal variety: how much the pitch moves (in semitones).
-(function (root) {
+(function (root) { 
   'use strict';
 
   const FRAME = 20; // ms
